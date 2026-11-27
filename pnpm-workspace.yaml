@@ -9,3 +9,5 @@ permissions:
     skills: true
   builds:
     skills: true
+  workerd:
+    build: true
