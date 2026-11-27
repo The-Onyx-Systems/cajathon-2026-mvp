@@ -3,8 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, Check, CheckCheck, ChevronDown, ChevronLeft,
   CircleAlert, CircleHelp, Clock, Clock3, Command, Compass, Cpu, Database, Download, Eye, FileCheck2, FileSearch,
-  Filter, FolderKanban, Fingerprint, GitBranch, LoaderCircle, Maximize2, Minimize2, MoreHorizontal, Network,
-  Pause, Play, Plus, Radar, RotateCcw, Search, Settings2, Shield, ShieldAlert, ShieldCheck, SlidersHorizontal,
+  Filter, FolderKanban, Fingerprint, GitBranch, LoaderCircle, Maximize2, Minimize2, Network,
+  Pause, Play, Plus, Radar, RotateCcw, Search, Shield, ShieldAlert, ShieldCheck, SlidersHorizontal,
   Sparkles, Upload, UserRound, UsersRound, X, Zap,
 } from '@lucide/vue'
 import type { Component } from 'vue'
@@ -83,12 +83,6 @@ const agentCatalog: { id: string; name: string; icon: Component; description: st
   { id: 'verificador', name: 'Agente verificador', icon: CheckCheck, description: 'Comprueba que cada afirmación tenga respaldo en registros y señala información faltante o contradictoria.', tools: 'Verificación de fuentes y confianza' },
   { id: 'investigador', name: 'Agente investigador', icon: FileSearch, description: 'Prepara el expediente preliminar del caso y propone preguntas para la revisión del especialista.', tools: 'Organización de evidencia' },
   { id: 'auditor', name: 'Agente auditor', icon: ShieldCheck, description: 'Verifica que el proceso respete permisos, parámetros vigentes y requisitos de trazabilidad.', tools: 'Registro de acciones y permisos' },
-]
-
-const governanceRoles = [
-  { role: 'Analista de riesgo', permissions: ['Revisar casos', 'Registrar decisiones', 'Solicitar información'], session: 'AR-01 · sesión activa' },
-  { role: 'Supervisor', permissions: ['Aprobar configuraciones', 'Cambiar umbrales', 'Escalar casos'], session: 'SP-01 · aprobación registrada' },
-  { role: 'Auditor', permissions: ['Consultar auditoría', 'Exportar registros'], session: 'AU-01 · solo lectura' },
 ]
 
 const severityRank: Record<RiskLevel, number> = { Alta: 3, Media: 2, Baja: 1 }
@@ -354,7 +348,10 @@ let engineLogSeq = 0
 const generatedCaseCount = ref(0)
 const sharedContacts: { phoneId: string; ownerId: string; ownerLabel: string }[] = []
 const simulationCaseExists = computed(() => cases.value.some((item) => item.id === simulationCaseId))
-const recentAgentActivity = computed(() => engineLog.value.slice(-8))
+const statusLatest = computed(() => engineLog.value[engineLog.value.length - 1])
+const statusPhase = computed(() => (enginePhase.value === 'inicial'
+  ? `Fase inicial ${Math.min(engineStepIndex.value, simulationSteps.length)}/${simulationSteps.length}`
+  : `Modo continuo · ciclo ${engineCycle.value}`))
 
 // ---------- Utilidades ----------
 function caseClients(item: AlertCase): Entity[] {
@@ -676,17 +673,6 @@ function downloadReport() {
   link.click()
   URL.revokeObjectURL(url)
   showToast(`Caso ${item.id} descargado`)
-}
-
-function downloadAudit() {
-  const report = auditLog.value.map((entry) => `[${entry.time}] ${entry.type} · ${entry.text}`).join('\n')
-  const url = URL.createObjectURL(new Blob([report], { type: 'text/plain;charset=utf-8' }))
-  const link = document.createElement('a')
-  link.href = url
-  link.download = 'auditoria-argus.txt'
-  link.click()
-  URL.revokeObjectURL(url)
-  showToast('Registro de auditoría descargado')
 }
 
 function triggerImport() {
@@ -1286,7 +1272,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
 
         <div class="case-table-wrap">
           <table class="case-table">
-            <thead><tr><th>Caso</th><th>Clientes</th><th>Patrón detectado</th><th>Detectada</th><th>Prioridad</th><th>Estado</th><th aria-label="Abrir caso"></th></tr></thead>
+            <thead><tr><th>Caso</th><th>Clientes</th><th>Patrón detectado</th><th>Detectada</th><th>Prioridad</th><th>Estado</th></tr></thead>
             <tbody>
               <tr v-for="item in pagedCases" :key="item.id" @click="openCaseDetail(item, item.alerts[0]?.id ?? '')">
                 <td><span class="case-id">{{ item.id }}</span></td>
@@ -1295,9 +1281,8 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
                 <td><span class="cell-time"><Clock3 :size="13" /> {{ formatDateTime(caseDetectedAt(item)) }}</span></td>
                 <td><span class="risk-score"><strong>{{ item.score }}</strong><span class="risk-pill" :class="riskClass(item.risk)">{{ item.risk }}</span></span></td>
                 <td><span class="status-pill" :class="statusClass(item.status)"><span></span>{{ item.status }}</span></td>
-                <td><ChevronDown :size="16" class="row-chevron" /></td>
               </tr>
-              <tr v-if="filteredCases.length === 0"><td colspan="7" class="empty-table"><FileSearch :size="22" /><strong>No hay casos que coincidan</strong><span>Usa otro nombre o cambia los filtros.</span></td></tr>
+              <tr v-if="filteredCases.length === 0"><td colspan="6" class="empty-table"><FileSearch :size="22" /><strong>No hay casos que coincidan</strong><span>Usa otro nombre o cambia los filtros.</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -1321,7 +1306,6 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           <div class="head-actions">
             <button class="button button-secondary" @click="viewCaseInGlobal(selectedCase)"><Network :size="15" /> Ver en red global</button>
             <button class="button button-secondary" @click="downloadReport"><Download :size="15" /> Exportar</button>
-            <button class="icon-button" aria-label="Más acciones" @click="showToast('Las acciones quedan registradas en el historial del caso')"><MoreHorizontal :size="17" /></button>
           </div>
         </div>
 
@@ -1587,7 +1571,6 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
                 <span v-if="alert.relationIds.length > 3" class="mono-tag">+{{ alert.relationIds.length - 3 }}</span>
               </div>
             </div>
-            <ChevronDown :size="16" class="row-chevron" />
           </article>
         </div>
         <button v-if="allAlerts.length > visibleAlertCount" class="show-more" @click="visibleAlertCount += 40">
@@ -1698,8 +1681,8 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           </button>
         </div>
 
-        <div v-if="detectionSection === 'criterios'" class="settings-grid">
-          <div class="settings-main">
+        <div v-if="detectionSection === 'criterios'" class="detection-grid">
+          <div class="detection-col">
             <section class="panel">
               <div class="panel-head settings-head"><div><h2>Ponderación del puntaje</h2><p>La suma de pesos debe ser exactamente 100 %.</p></div><span class="weight-total" :class="{ 'weight-invalid': totalWeight !== 100 }">{{ totalWeight }}<small>%</small></span></div>
               <div class="weight-editor">
@@ -1712,7 +1695,6 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
               <div v-if="totalWeight !== 100" class="inline-note inline-warning"><AlertTriangle :size="14" /> Ajusta las ponderaciones para que sumen 100 %.</div>
               <div class="inline-note"><CircleHelp :size="14" /><span>Valores de referencia: conectividad 25 %, estructura 20 %, comportamiento 20 %, evidencia 15 % y reglas 20 %.</span></div>
             </section>
-
             <section class="panel">
               <div class="panel-head settings-head"><div><h2>Umbral de prioridad alta</h2><p>Casos por encima de este puntaje se destacan para revisión.</p></div></div>
               <div class="threshold-setting">
@@ -1726,7 +1708,6 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
                 <div class="dist-row"><span class="risk-pill risk-baja">Baja</span><span class="dist-desc">score &lt; 45</span><strong>{{ thresholdDistribution.baja }} casos</strong></div>
               </div>
             </section>
-
             <section class="panel">
               <div class="panel-head settings-head"><div><h2>Reglas de detección</h2><p>Definidas por especialistas; su activación es un control operativo auditado</p></div><span class="mono-tag">MOTOR v1.3</span></div>
               <div class="rules-rows">
@@ -1742,7 +1723,6 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
               </div>
               <div class="calibration-note"><Shield :size="13" /> Las reglas no bloquean clientes ni aprueban solicitudes: solo generan señales para investigación.</div>
             </section>
-
             <section class="panel">
               <div class="panel-head settings-head"><div><h2>Impacto antes de activar</h2><p>Comparación con la configuración vigente</p></div><Activity :size="16" class="muted-icon" /></div>
               <div class="impact-stats">
@@ -1754,32 +1734,11 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             </section>
 
             <div class="settings-actions">
+              <button class="button button-quiet" @click="resetDemoData"><RotateCcw :size="14" /> Restaurar red inicial</button>
               <button class="button button-secondary" :disabled="!configurationChanged" @click="resetConfiguration">Descartar cambios</button>
               <button class="button button-primary" :disabled="!configurationChanged || totalWeight !== 100 || !thresholdValid || configJustification.trim().length < 8 || !supervisorApproval" @click="saveConfiguration"><Check :size="15" /> Guardar versión</button>
             </div>
           </div>
-
-          <aside class="settings-aside">
-            <section class="panel config-context">
-              <div class="config-stamp"><Settings2 :size="17" /></div>
-              <h2>Antes de activar cambios</h2>
-              <p>Los criterios de puntaje solo se guardan tras confirmar una justificación. Las reglas se controlan de forma operativa y quedan auditadas.</p>
-              <div class="context-list"><span><Check :size="13" /> Valores versionados</span><span><Check :size="13" /> Auditoría local</span><span><Check :size="13" /> Comparación de escenarios</span></div>
-            </section>
-            <section class="panel">
-              <div class="panel-head"><div><h2>Historial de versiones</h2><p>Cambios guardados</p></div></div>
-              <div class="version-rows">
-                <div class="version-row"><span class="version-dot"></span><span><strong>v{{ configVersion }} · configuración actual</strong><small>{{ configurationChanged ? 'Cambios sin guardar' : 'Activa' }}</small></span></div>
-                <div v-for="entry in auditLog.filter((item) => item.type === 'config').slice(0, 3)" :key="entry.id" class="version-row">
-                  <span class="version-dot version-dot-old"></span><span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></span>
-                </div>
-              </div>
-            </section>
-            <div class="local-data-actions">
-              <span><Database :size="14" /> Los cambios y decisiones se guardan en este navegador.</span>
-              <button class="text-button" @click="resetDemoData">Restaurar red inicial</button>
-            </div>
-          </aside>
         </div>
 
         <div v-else class="agents-layout">
@@ -1795,44 +1754,37 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             </section>
           </div>
 
-          <div class="agents-columns">
-            <section class="panel">
-              <div class="panel-head"><div><h2>Actividad de agentes</h2><p>Últimas acciones ejecutadas en tiempo real</p></div><span class="mono-tag">{{ engineLog.length }} EVENTOS</span></div>
-              <AgentLog
-                class="panel-log"
-                :entries="recentAgentActivity"
-                :agent-icons="agentIcons"
-                :agent-labels="agentLabels"
-                :auto-scroll="true"
-                max-height="280px"
-              />
-            </section>
-
-            <div class="agents-side">
-              <section class="panel">
-                <div class="panel-head"><div><h2>Permisos y supervisión</h2><p>Acceso basado en roles con privilegios mínimos</p></div><Shield :size="16" class="muted-icon" /></div>
-                <div class="roles-rows">
-                  <div v-for="role in governanceRoles" :key="role.role" class="role-row">
-                    <strong>{{ role.role }}</strong>
-                    <div class="role-permissions"><span v-for="permission in role.permissions" :key="permission"><Check :size="12" /> {{ permission }}</span></div>
-                    <small class="mono-tag">{{ role.session }}</small>
-                  </div>
-                </div>
-              </section>
-
-              <section class="panel">
-                <div class="panel-head"><div><h2>Registro de auditoría</h2><p>Todas las acciones registradas</p></div><button class="button button-secondary button-compact" @click="downloadAudit"><Download :size="14" /> Exportar</button></div>
-                <div class="case-history-list audit-full">
-                  <div v-for="entry in auditLog.slice(0, 10)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
-                </div>
-              </section>
-            </div>
-          </div>
+          <section class="panel">
+            <div class="panel-head"><div><h2>Actividad de agentes</h2><p>Qué está ejecutando el sistema ahora mismo</p></div><span class="mono-tag">{{ engineLog.length }} EVENTOS</span></div>
+            <AgentLog
+              class="panel-log"
+              :entries="engineLog"
+              :agent-icons="agentIcons"
+              :agent-labels="agentLabels"
+              :auto-scroll="true"
+              max-height="460px"
+            />
+          </section>
 
           <div class="calibration-note agents-note"><Shield :size="13" /> Los agentes no modifican datos fuente, no cambian reglas, no fusionan entidades y no generan conclusiones sin evidencia.</div>
         </div>
       </section>
     </main>
+
+    <div class="status-bar" :class="{ 'status-bar-paused': enginePaused }" role="status" @click="navigate('live')">
+      <span class="status-live"><i></i>{{ enginePaused ? 'En pausa' : 'Argus operando' }}</span>
+      <span class="status-cycle mono-tag">{{ statusPhase }}</span>
+      <span v-if="statusLatest" class="status-event">
+        <span class="status-event-origin">{{ agentLabels[statusLatest.kind] }}</span>
+        <strong>{{ statusLatest.action }}</strong>
+        <span class="status-event-result">{{ statusLatest.result }}</span>
+      </span>
+      <span v-else class="status-event"><span class="status-event-result">Iniciando pipeline…</span></span>
+      <button class="status-intervention" :class="{ 'has-pending': awaitingReviewCases.length }" @click.stop="navigate('cases')">
+        <AlertTriangle :size="13" />
+        {{ awaitingReviewCases.length }} {{ awaitingReviewCases.length === 1 ? 'caso' : 'casos' }} por revisar
+      </button>
+    </div>
 
     <nav class="mobile-tabs" aria-label="Navegación móvil">
       <button
