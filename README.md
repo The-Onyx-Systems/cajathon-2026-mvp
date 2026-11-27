@@ -22,14 +22,15 @@ Variables opcionales:
 
 ## Recorrido de la demostración
 
-1. En **Escenarios**, elige un caso de uso predefinido; se abre directamente su red de relaciones sobre el lienzo del explorador.
-2. En el **Explorador**, selecciona entidades para destacar vínculos, consulta la evidencia del caso y abre el expediente.
-3. En el expediente, revisa el grafo, la evidencia con fuentes y confianza, prepara el resumen asistido y registra una decisión humana.
-4. En **Validación**, compara un patrón de alta recurrencia con un vínculo legítimo contextualizado.
-5. En **Configuración**, modifica ponderaciones o umbrales, revisa el impacto antes de activar y guarda una versión con justificación. El puntaje de los casos sintéticos se recalcula con los parámetros guardados.
-6. En **Cargar datos**, valida localmente estructura CSV o JSON. Esta acción no altera el dataset de demostración.
+1. En **Red global**, explora la red completa de Caja Trujillo: zoom con la rueda, desplazamiento arrastrando el lienzo y nodos arrastrables. Filtra por caso para ver su subconjunto o busca cualquier entidad.
+2. Al seleccionar una entidad o relación, el panel lateral muestra sus atributos, actividad e historial temporal, relaciones con dirección y confianza, y los casos vinculados.
+3. En **Casos**, abre un caso: su grafo, alertas con las relaciones que las motivaron, evidencia, línea de tiempo, resumen asistido y decisiones humanas en una sola pantalla.
+4. En **Alertas**, revisa el feed de detección automática; cada alerta indica qué conexiones la generaron y abre el caso correspondiente.
+5. En **Validación**, compara un patrón de alta recurrencia con un vínculo legítimo contextualizado.
+6. En **Configuración**, modifica ponderaciones o umbrales, revisa el impacto antes de activar y guarda una versión con justificación. El puntaje de los casos sintéticos se recalcula con los parámetros guardados.
+7. En **Cargar datos**, valida localmente estructura CSV o JSON. Esta acción no altera la red de demostración.
 
-Las decisiones, el historial y los parámetros se guardan en `localStorage`. **Restaurar datos de demostración** (en Configuración) vuelve a cargar los casos iniciales. Las métricas y los puntajes son ilustrativos y no representan resultados históricos ni criterios oficiales de la entidad.
+Las decisiones, el historial y los parámetros se guardan en `localStorage`. **Restaurar datos de demostración** (en Configuración) vuelve a cargar los casos iniciales. La red global, las entidades y sus relaciones son sintéticas; las métricas y los puntajes son ilustrativos y no representan resultados históricos ni criterios oficiales de la entidad.
 
 ## Comprobaciones
 
