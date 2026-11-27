@@ -91,7 +91,7 @@ export const entities: Entity[] = [
     ['Documento', 'DNI 41••••21'], ['Distrito', 'El Porvenir'], ['Ocupación', 'Comerciante'], ['Registrada', 'ene 2024'],
   ], [
     ['2026-11-26T09:42', 'Solicitud S-2841 registrada', 'Canal digital · Capital de trabajo S/ 12 000'],
-    ['2026-11-26T09:58', 'Verificación de identidad simulada', 'Coincidencia biométrica sintética'],
+    ['2026-11-26T09:58', 'Verificación de identidad completada', 'Coincidencia biométrica confirmada'],
     ['2026-11-27T08:15', 'Consulta de estado de la solicitud'],
   ]),
   ent('s-2841', 'solicitud', 'S-2841', 110, 115, [
@@ -103,12 +103,12 @@ export const entities: Entity[] = [
   ent('d-7k2', 'dispositivo', 'DEV-7K2', 335, 110, [
     ['Tipo', 'Smartphone Android'], ['Primer registro', '18 nov 2026'],
   ], [
-    ['2026-11-26T09:42', 'Sesión · S-2841', 'IP simulada de Trujillo'],
+    ['2026-11-26T09:42', 'Sesión · S-2841', 'Conexión registrada desde Trujillo'],
     ['2026-11-26T21:10', 'Sesión · S-2838'],
     ['2026-11-27T07:55', 'Sesión · S-2835'],
   ]),
   ent('t-944182', 'telefono', '944 •• 182', 95, 300, [
-    ['Operador', 'sintético'], ['Visto por primera vez', '26 nov 2026'],
+    ['Operador', 'registro interno'], ['Visto por primera vez', '26 nov 2026'],
   ], [
     ['2026-11-26T09:50', 'Declarado en S-2841'],
     ['2026-11-27T07:58', 'Aparece en S-2835 sin haber sido declarado'],
@@ -162,7 +162,7 @@ export const entities: Entity[] = [
     ['2026-11-25T11:00', 'Ficha comercial actualizada'],
   ]),
   ent('t-967510', 'telefono', '967 •• 510', 770, 300, [
-    ['Operador', 'sintético'], ['Visto por primera vez', '24 nov 2026'],
+    ['Operador', 'registro interno'], ['Visto por primera vez', '24 nov 2026'],
   ], [
     ['2026-11-24T15:32', 'Declarado en S-2831'],
     ['2026-11-25T10:05', 'Aparece en ficha de Bazar La Unión'],
@@ -293,7 +293,7 @@ export const entities: Entity[] = [
     ['2026-11-20T11:12', 'Declarada como domicilio en S-2827'],
   ]),
   ent('t-920451', 'telefono', '920 •• 451', 1235, 775, [
-    ['Operador', 'sintético'], ['Visto por primera vez', '20 nov 2026'],
+    ['Operador', 'registro interno'], ['Visto por primera vez', '20 nov 2026'],
   ], [
     ['2026-11-20T11:15', 'Declarado en S-2827'],
   ]),
@@ -340,7 +340,7 @@ export const entities: Entity[] = [
   ent('b-obra', 'negocio', 'Constructora Víctor Larco', 560, 650, [
     ['Rubro', 'Construcción'], ['RUC', '20••••08'],
   ], [
-    ['2026-11-10T09:00', 'Planilla simulada actualizada', 'Incluye a dos referenciados del caso'],
+    ['2026-11-10T09:00', 'Planilla registral actualizada', 'Incluye a dos referenciados del caso'],
   ]),
 
   // Entidades de contexto compartido y portafolio de fondo
@@ -361,12 +361,12 @@ export const entities: Entity[] = [
     ['2026-11-22T09:30', 'Solicitud S-2801 registrada'],
   ]),
   ent('s-2801', 'solicitud', 'S-2801', 1380, 880, [
-    ['Producto', 'Consumo'], ['Monto', 'S/ 3 000'], ['Estado', 'Aprobada (simulada)'], ['Registrada', '22 nov 2026 · 09:30'],
+    ['Producto', 'Consumo'], ['Monto', 'S/ 3 000'], ['Estado', 'Desembolsada'], ['Registrada', '22 nov 2026 · 09:30'],
   ], [
     ['2026-11-22T09:30', 'Solicitud creada'],
   ]),
   ent('t-901555', 'telefono', '901 •• 555', 1180, 880, [
-    ['Operador', 'sintético'], ['Visto por primera vez', '22 nov 2026'],
+    ['Operador', 'registro interno'], ['Visto por primera vez', '22 nov 2026'],
   ], [
     ['2026-11-22T09:32', 'Declarado en S-2801'],
   ]),
@@ -421,8 +421,8 @@ export const relations: Relation[] = [
   rel('rel-t2', 's-2816', 'r-julia', 'declara referencia', 83, 'Misma referencia en solicitud de un tercero.', '2026-11-17T12:45'),
   rel('rel-t3', 'p-teresa', 's-2819', 'solicita', 99, 'Crédito de consumo por S/ 9 000.', '2026-11-18T10:02'),
   rel('rel-t4', 'p-tero', 's-2816', 'solicita', 99, 'Crédito de consumo por S/ 9 200.', '2026-11-17T12:40'),
-  rel('rel-t5', 'p-teresa', 'b-obra', 'empleada en', 78, 'Vinculación laboral declarada en planilla simulada.', '2026-11-10T09:00'),
-  rel('rel-t6', 'p-tero', 'b-obra', 'empleado en', 76, 'Vinculación laboral declarada en planilla simulada.', '2026-11-10T09:00'),
+  rel('rel-t5', 'p-teresa', 'b-obra', 'empleada en', 78, 'Vinculación laboral declarada en planilla registral.', '2026-11-10T09:00'),
+  rel('rel-t6', 'p-tero', 'b-obra', 'empleado en', 76, 'Vinculación laboral declarada en planilla registral.', '2026-11-10T09:00'),
   // Contexto compartido y portafolio de fondo
   rel('rel-lucia1', 'p-lucia', 'a-sanmarcos', 'domicilio en', 93, 'Unidad 105; mismo edificio, unidad distinta a la de Raúl Sánchez.', '2026-11-26T09:30'),
   rel('rel-mg1', 'p-miguel', 's-2801', 'solicita', 99, 'Crédito de consumo por S/ 3 000.', '2026-11-22T09:30'),
@@ -623,7 +623,7 @@ export const seedCases: AlertCase[] = [
       {
         id: 'EV-021', kind: 'context', title: 'Equipo de acceso comunal',
         detail: 'El dispositivo CPA-4K9 es un punto de acceso compartido por doce personas del barrio.',
-        source: 'Catálogo sintético de puntos comunales', confidence: 91, at: '2026-11-21T11:30',
+        source: 'Catálogo de puntos comunales', confidence: 91, at: '2026-11-21T11:30',
         relationIds: ['rel-ca2'],
       },
       {
@@ -665,7 +665,7 @@ export const seedCases: AlertCase[] = [
       },
       {
         id: 'EV-015', kind: 'network', title: 'Vínculo indirecto por empleador',
-        detail: 'Los dos terceros que declaran la misma referencia comparten empleador en la planilla simulada de Constructora Víctor Larco.',
+        detail: 'Los dos terceros que declaran la misma referencia comparten empleador en la planilla registral de Constructora Víctor Larco.',
         source: 'Red global · profundidad 2', confidence: 78, at: '2026-11-20T15:44',
         relationIds: ['rel-t5', 'rel-t6'],
       },
@@ -718,10 +718,30 @@ export const demoMetrics = {
   verifiedEvidence: 0.92,
 }
 
-const dateTimeFormatter = new Intl.DateTimeFormat('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })
+const dateTimeFormatter = new Intl.DateTimeFormat('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
+const dateFormatter = new Intl.DateTimeFormat('es-PE', { day: '2-digit', month: 'short', year: 'numeric' })
+const timeFormatter = new Intl.DateTimeFormat('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false })
 
 export function formatDateTime(iso: string): string {
   return dateTimeFormatter.format(new Date(iso)).replace(/\./g, '')
+}
+
+export function formatDate(iso: string): string {
+  return dateFormatter.format(new Date(iso)).replace(/\./g, '')
+}
+
+export function formatTime(iso: string): string {
+  return timeFormatter.format(new Date(iso))
+}
+
+// ---------- Pools para la actividad continua de la red ----------
+
+export const generatedNamePool = {
+  first: ['Ana', 'José', 'Lucía', 'Miguel', 'Carmen', 'Julio', 'Rosa', 'Félix', 'Marina', 'Óscar', 'Patricia', 'Raúl', 'Silvia', 'Tomás', 'Úrsula', 'Víctor', 'Walter', 'Yolanda'],
+  last: ['Alvarado', 'Bermúdez', 'Cabrera', 'Delgado', 'Esquivel', 'Fernández', 'Gálvez', 'Herrera', 'Ibáñez', 'Jiménez', 'Loayza', 'Mendoza', 'Núñez', 'Ocampo', 'Paredes', 'Quiroz', 'Ríos', 'Salazar'],
+  occupations: ['Comerciante', 'Vendedora', 'Técnico', 'Agricultor', 'Docente', 'Albañil', 'Operaria', 'Pescador', 'Artesana', 'Transportista'],
+  districts: ['Trujillo', 'El Porvenir', 'La Esperanza', 'Víctor Larco', 'Moche', 'Florencia de Mora', 'Huanchaco', 'Laredo'],
+  products: ['Capital de trabajo', 'Crédito consumo', 'Crédito negocio', 'Crédito grupal'],
 }
 
 export function createDemoCases(): AlertCase[] {
@@ -783,7 +803,7 @@ export const simulationEntities: Entity[] = [
     ['2026-11-27T19:44', 'Sesión · S-2846'],
   ]),
   ent('t-955112', 'telefono', '955 •• 112', 1230, 1010, [
-    ['Operador', 'sintético'], ['Visto por primera vez', '27 nov 2026'],
+    ['Operador', 'registro interno'], ['Visto por primera vez', '27 nov 2026'],
   ], [
     ['2026-11-27T19:40', 'Registrado en S-2846 sin ser declarado en S-2845'],
   ]),

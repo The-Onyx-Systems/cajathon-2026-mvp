@@ -203,15 +203,60 @@ const clusterGeometries = computed(() => (props.clusters ?? []).map((cluster) =>
     maxY = Math.max(maxY, positions[id].y)
   })
   if (minX === Number.POSITIVE_INFINITY) return null
-  const padding = 42
+  const padding = 52
+  const x = minX - padding
+  const y = minY - padding
+  const width = Math.max(140, maxX - minX + padding * 2)
+  const height = Math.max(110, maxY - minY + padding * 2)
   return {
     cluster,
-    x: minX - padding,
-    y: minY - padding,
-    width: Math.max(120, maxX - minX + padding * 2),
-    height: Math.max(90, maxY - minY + padding * 2),
+    x,
+    y,
+    width,
+    height,
+    seed: hashSeed(cluster.id),
+    path: blobPath(x, y, width, height, hashSeed(cluster.id)),
   }
 }).filter((item): item is NonNullable<typeof item> => item !== null))
+
+function hashSeed(value: string) {
+  let hash = 0
+  for (let index = 0; index < value.length; index += 1) {
+    hash = (hash * 31 + value.charCodeAt(index)) | 0
+  }
+  return Math.abs(hash)
+}
+
+// Nube orgánica: curva cerrada con ondulaciones estables por semilla
+function blobPath(x: number, y: number, width: number, height: number, seed: number): string {
+  const centerX = x + width / 2
+  const centerY = y + height / 2
+  const radiusX = width / 2
+  const radiusY = height / 2
+  const count = 14
+  const points: { x: number; y: number }[] = []
+  for (let index = 0; index < count; index += 1) {
+    const angle = (index / count) * Math.PI * 2
+    const wobble = 0.84 + ((hashSeed(String(seed + index * 7)) % 100) / 100) * 0.32
+    points.push({
+      x: centerX + Math.cos(angle) * radiusX * wobble,
+      y: centerY + Math.sin(angle) * radiusY * wobble,
+    })
+  }
+  let path = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`
+  for (let index = 0; index < count; index += 1) {
+    const previous = points[(index - 1 + count) % count]
+    const current = points[index]
+    const next = points[(index + 1) % count]
+    const after = points[(index + 2) % count]
+    const control1X = current.x + (next.x - previous.x) / 6
+    const control1Y = current.y + (next.y - previous.y) / 6
+    const control2X = next.x - (after.x - current.x) / 6
+    const control2Y = next.y - (after.y - current.y) / 6
+    path += ` C ${control1X.toFixed(1)} ${control1Y.toFixed(1)}, ${control2X.toFixed(1)} ${control2Y.toFixed(1)}, ${next.x.toFixed(1)} ${next.y.toFixed(1)}`
+  }
+  return `${path} Z`
+}
 
 function crossesClusters(fromId: string, toId: string) {
   if (!props.clusters?.length) return false
@@ -289,8 +334,8 @@ defineExpose({ fitView })
       </defs>
       <g :transform="`translate(${view.x},${view.y}) scale(${view.k})`">
         <g v-for="item in clusterGeometries" :key="item.cluster.id" class="gc-cluster" :data-tone="item.cluster.tone">
-          <rect :x="item.x" :y="item.y" :width="item.width" :height="item.height" rx="20" class="gc-cluster-box" />
-          <text :x="item.x + 14" :y="item.y + 18" class="gc-cluster-label">{{ item.cluster.label }}</text>
+          <path :d="item.path" class="gc-cluster-blob" />
+          <text :x="item.x + 18" :y="item.y + 24" class="gc-cluster-label">{{ item.cluster.label }}</text>
         </g>
         <g v-for="edge in edgeGeometries" :key="edge.relation.id" :data-relation-id="edge.relation.id"
           class="gc-edge-group" :class="{ 'gc-selected': edge.relation.id === selectedRelationId, 'gc-dim': isEdgeDimmed(edge.relation.id, edge.relation.from, edge.relation.to), 'gc-edge-crossgroup': edge.cross }">

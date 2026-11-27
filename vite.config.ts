@@ -31,7 +31,7 @@ function localAiProxy(apiKey: string, model: string): Plugin {
               Authorization: `Bearer ${apiKey}`,
               'Content-Type': 'application/json',
               'HTTP-Referer': 'http://localhost:5173',
-              'X-Title': 'Trama · Inteligencia de redes',
+              'X-Title': 'Argus · Inteligencia de redes',
             },
             body: JSON.stringify({
               model,

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowLeftRight, ArrowRight, FileCheck2, Link2, X } from '@lucide/vue'
 import { entityIcons, entityTypeLabels } from '../icons'
-import { formatDateTime, type CaseStatus, type Entity, type EntityType, type Relation, type RiskLevel } from '../data'
+import { formatDate, formatTime, type CaseStatus, type Entity, type EntityType, type Relation, type RiskLevel } from '../data'
 
 export interface PanelRelationRow {
   relation: Relation
@@ -78,7 +78,7 @@ const emit = defineEmits<{
         <h3>Actividad e historial</h3>
         <div class="dp-timeline">
           <div v-for="(eventItem, index) in [...entityDetail.entity.activity].sort((a, b) => b.at.localeCompare(a.at))" :key="index" class="dp-event">
-            <span class="dp-event-time">{{ formatDateTime(eventItem.at) }}</span>
+            <span class="dp-event-time"><span>{{ formatDate(eventItem.at) }}</span><span class="dp-event-clock">{{ formatTime(eventItem.at) }}</span></span>
             <div class="dp-event-body">
               <strong>{{ eventItem.label }}</strong>
               <small v-if="eventItem.detail">{{ eventItem.detail }}</small>
@@ -151,7 +151,7 @@ const emit = defineEmits<{
         <h3>Detalles</h3>
         <dl class="dp-attrs">
           <div><dt>Confianza</dt><dd>{{ relationDetail.relation.confidence }}%</dd></div>
-          <div><dt>Registrada desde</dt><dd>{{ formatDateTime(relationDetail.relation.since) }}</dd></div>
+          <div><dt>Registrada desde</dt><dd>{{ formatDate(relationDetail.relation.since) }} · {{ formatTime(relationDetail.relation.since) }}</dd></div>
         </dl>
         <p class="dp-context">{{ relationDetail.relation.context }}</p>
       </div>
