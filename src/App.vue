@@ -1,21 +1,25 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft,
-  CircleAlert, CircleHelp, Clock3, Command, Database, Download, FileCheck2, FileSearch, Filter,
-  FolderKanban, Fingerprint, GitBranch, LoaderCircle, MoreHorizontal, Network, Plus, Search, Settings2, Shield,
-  ShieldAlert, SlidersHorizontal, Sparkles, Upload, UsersRound, X,
+  Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, Check, CheckCheck, ChevronDown, ChevronLeft,
+  CircleAlert, CircleHelp, Clock3, Command, Compass, Cpu, Database, Download, FileCheck2, FileSearch, Filter,
+  FolderKanban, Fingerprint, GitBranch, LoaderCircle, Maximize2, Minimize2, MoreHorizontal, Network, Pause,
+  Play, Plus, RotateCcw, Search, Settings2, Shield, ShieldAlert, ShieldCheck, SkipForward, SlidersHorizontal,
+  Sparkles, Upload, UserRound, UsersRound, X, Zap,
 } from '@lucide/vue'
-import GraphCanvas from './components/GraphCanvas.vue'
+import type { Component } from 'vue'
+import GraphCanvas, { type CanvasCluster } from './components/GraphCanvas.vue'
 import DetailPanel, { type EntityDetail, type PanelCaseChip, type RelationDetail } from './components/DetailPanel.vue'
 import { entityIcons, entityTypeLabels } from './icons'
 import {
-  baselineScores, createDemoCases, demoMetrics, demoValidationCounts, entities, formatDateTime,
-  initialWeights, relations,
-  type AlertCase, type CaseStatus, type Entity, type Evidence, type RiskLevel,
+  baselineScores, buildSimulationCase, createDemoCases, demoMetrics, demoValidationCounts, entities,
+  formatDateTime, initialWeights, relations, simulationCaseId, simulationEntities, simulationRelations,
+  simulationSteps,
+  type AlertCase, type CaseStatus, type Entity, type Evidence, type Relation, type RiskLevel, type SimStep, type SimStepKind,
 } from './data'
 
-type ViewName = 'global' | 'cases' | 'case' | 'alerts' | 'validation' | 'settings'
+type ViewName = 'global' | 'cases' | 'case' | 'alerts' | 'live' | 'validation' | 'settings'
+type SettingsSection = 'criterios' | 'reglas' | 'agentes' | 'gobernanza'
 type WeightKey = keyof typeof initialWeights
 
 interface AuditEntry {
@@ -25,13 +29,43 @@ interface AuditEntry {
   type: 'decision' | 'system' | 'config'
 }
 
-const navItems: { id: Exclude<ViewName, 'case'>; label: string; icon: typeof FolderKanban }[] = [
-  { id: 'global', label: 'Red global', icon: Network },
-  { id: 'cases', label: 'Casos', icon: FolderKanban },
-  { id: 'alerts', label: 'Alertas', icon: ShieldAlert },
-  { id: 'validation', label: 'Validación', icon: Activity },
-  { id: 'settings', label: 'Configuración', icon: SlidersHorizontal },
+interface SimLogEntry {
+  id: number
+  step: SimStep
+}
+
+const navItems: { id: Exclude<ViewName, 'case'>; label: string; short: string; icon: typeof FolderKanban }[] = [
+  { id: 'global', label: 'Red global', short: 'Red', icon: Network },
+  { id: 'cases', label: 'Casos', short: 'Casos', icon: FolderKanban },
+  { id: 'alerts', label: 'Alertas', short: 'Alertas', icon: ShieldAlert },
+  { id: 'live', label: 'En vivo', short: 'En vivo', icon: Zap },
+  { id: 'validation', label: 'Validación', short: 'Validación', icon: Activity },
+  { id: 'settings', label: 'Configuración', short: 'Ajustes', icon: SlidersHorizontal },
 ]
+
+const agentIcons: Record<SimStepKind, Component> = {
+  ingesta: Database,
+  explorador: Compass,
+  analista: Activity,
+  verificador: CheckCheck,
+  reglas: ShieldAlert,
+  alerta: AlertTriangle,
+  investigador: FileSearch,
+  auditor: ShieldCheck,
+  sistema: Cpu,
+}
+
+const agentLabels: Record<SimStepKind, string> = {
+  ingesta: 'Ingesta y normalización',
+  explorador: 'Agente explorador',
+  analista: 'Agente analista',
+  verificador: 'Agente verificador',
+  reglas: 'Motor de reglas',
+  alerta: 'Motor de alertas',
+  investigador: 'Agente investigador',
+  auditor: 'Agente auditor',
+  sistema: 'Plataforma',
+}
 
 const weightLabels: Record<WeightKey, string> = {
   conectividad: 'Conectividad',
@@ -41,9 +75,29 @@ const weightLabels: Record<WeightKey, string> = {
   reglas: 'Reglas de riesgo',
 }
 
-const entitiesById = Object.fromEntries(entities.map((entity) => [entity.id, entity])) as Record<string, Entity>
-const relationsById = Object.fromEntries(relations.map((relation) => [relation.id, relation]))
+const detectionRules = [
+  { id: 'R-04', name: 'Contacto compartido no declarado', detail: 'Se activa cuando 3 o más entidades comparten un contacto sin vínculo declarado entre ellas.', severity: 'Alta' as RiskLevel, version: '1.3' },
+  { id: 'R-05', name: 'Secuencia temporal de solicitudes', detail: 'Solicitudes del mismo producto registradas en una ventana menor a 24 horas entre entidades conectadas.', severity: 'Media' as RiskLevel, version: '1.3' },
+  { id: 'R-06', name: 'Similitud de montos', detail: 'Montos con variación menor al 3 % entre entidades conectadas dentro de una ventana de 5 días.', severity: 'Media' as RiskLevel, version: '1.2' },
+]
 
+const agentCatalog: { id: string; name: string; icon: Component; description: string; tools: string }[] = [
+  { id: 'explorador', name: 'Agente explorador', icon: Compass, description: 'Consulta la red y localiza conexiones relevantes alrededor de solicitudes y entidades.', tools: 'Consultas de grafo y búsqueda de entidades' },
+  { id: 'analista', name: 'Agente analista', icon: Activity, description: 'Interpreta patrones, consolida indicadores de riesgo y estima la prioridad de investigación.', tools: 'Métricas de red y series temporales' },
+  { id: 'verificador', name: 'Agente verificador', icon: CheckCheck, description: 'Comprueba que cada afirmación tenga respaldo en registros y señala información faltante o contradictoria.', tools: 'Verificación de fuentes y confianza' },
+  { id: 'investigador', name: 'Agente investigador', icon: FileSearch, description: 'Prepara el expediente preliminar del caso y propone preguntas para la revisión del especialista.', tools: 'Organización de evidencia' },
+  { id: 'auditor', name: 'Agente auditor', icon: ShieldCheck, description: 'Verifica que el proceso respete permisos, parámetros vigentes y requisitos de trazabilidad.', tools: 'Registro de acciones y permisos' },
+]
+
+const governanceRoles = [
+  { role: 'Analista de riesgo', permissions: ['Revisar casos', 'Registrar decisiones', 'Solicitar información'], session: 'AR-01 · sesión demo' },
+  { role: 'Supervisor', permissions: ['Aprobar configuraciones', 'Cambiar umbrales', 'Escalar casos'], session: 'SP-01 · aprobación simulada' },
+  { role: 'Auditor', permissions: ['Consultar auditoría', 'Exportar registros'], session: 'AU-01 · solo lectura' },
+]
+
+const severityRank: Record<RiskLevel, number> = { Alta: 3, Media: 2, Baja: 1 }
+
+// ---------- Estado base ----------
 const cases = ref<AlertCase[]>(createDemoCases())
 const currentView = ref<ViewName>('global')
 const selectedCaseId = ref('R-2841')
@@ -62,23 +116,19 @@ const showNotifications = ref(false)
 const aiSummary = ref('')
 const aiState = ref<'idle' | 'loading' | 'ready' | 'fallback'>('idle')
 const aiModel = ref('')
-const weights = ref({ ...initialWeights })
-const savedWeights = ref({ ...initialWeights })
-const riskThreshold = ref(80)
-const savedThreshold = ref(80)
-const ruleEnabled = ref(true)
-const savedRuleEnabled = ref(true)
-const configVersion = ref(1)
-const configJustification = ref('')
-const supervisorApproval = ref(false)
-const importInput = ref<HTMLInputElement>()
-const showImport = ref(false)
-const importMessage = ref('')
-const auditLog = ref<AuditEntry[]>([
-  { id: 'a1', text: 'Se generaron 8 alertas sobre la red global sintética', time: 'Hoy, 10:05', type: 'system' },
-  { id: 'a2', text: 'R-2836 marcada como relevante tras revisión', time: 'Hoy, 09:18', type: 'decision' },
-  { id: 'a3', text: 'Reglas de riesgo v1.3 ejecutadas', time: 'Hoy, 08:55', type: 'config' },
-])
+const flashEvidenceId = ref('')
+const visibleCaseCount = ref(24)
+const visibleAlertCount = ref(40)
+const caseCanvasExpanded = ref(false)
+const globalExpanded = ref(false)
+
+// Red combinada: dataset estático + entidades de la simulación en vivo
+const simEntities = ref<Entity[]>([])
+const simRelations = ref<Relation[]>([])
+const networkEntities = computed(() => [...entities, ...simEntities.value])
+const networkRelations = computed(() => [...relations, ...simRelations.value])
+const entitiesById = computed(() => Object.fromEntries(networkEntities.value.map((entity) => [entity.id, entity])) as Record<string, Entity>)
+const relationsById = computed(() => Object.fromEntries(networkRelations.value.map((relation) => [relation.id, relation])) as Record<string, Relation>)
 
 const selectedCase = computed(() => cases.value.find((item) => item.id === selectedCaseId.value) ?? cases.value[0])
 const openCases = computed(() => cases.value.filter((item) => !['Descartada', 'Relevante'].includes(item.status)))
@@ -88,11 +138,11 @@ const hasHighAlert = computed(() => cases.value.some((item) => item.risk === 'Al
 
 const caseEntities = computed<Entity[]>(() => {
   const item = selectedCase.value
-  return item.entityIds.map((id) => entitiesById[id]).filter((entity): entity is Entity => Boolean(entity))
+  return item.entityIds.map((id) => entitiesById.value[id]).filter((entity): entity is Entity => Boolean(entity))
 })
 const caseRelations = computed(() => {
   const item = selectedCase.value
-  return relations.filter((relation) => item.relationIds.includes(relation.id))
+  return networkRelations.value.filter((relation) => item.relationIds.includes(relation.id))
 })
 
 const highlightEntityIds = computed(() => {
@@ -107,26 +157,100 @@ const highlightRelationIds = computed(() => {
 })
 const filterCase = computed(() => (globalCaseFilter.value === 'all' ? null : cases.value.find((entry) => entry.id === globalCaseFilter.value) ?? null))
 
+// Clusters: un cluster por caso + el portafolio general
+const networkClusters = computed<CanvasCluster[]>(() => {
+  const list: CanvasCluster[] = cases.value.map((item) => ({
+    id: item.id,
+    label: `${item.id} · ${item.pattern}`,
+    entityIds: item.entityIds,
+    tone: item.risk === 'Alta' ? 'alta' : item.risk === 'Media' ? 'media' : 'baja',
+  }))
+  const inCases = new Set(cases.value.flatMap((item) => item.entityIds))
+  const background = networkEntities.value.filter((entity) => !inCases.has(entity.id)).map((entity) => entity.id)
+  if (background.length) list.push({ id: 'general', label: 'Portafolio general', entityIds: background, tone: 'neutral' })
+  return list
+})
+const clusterOfEntity = computed(() => {
+  const map: Record<string, string> = {}
+  networkClusters.value.forEach((cluster) => cluster.entityIds.forEach((id) => {
+    if (!map[id]) map[id] = cluster.id
+  }))
+  return map
+})
+const crossGroupEdges = computed(() => networkRelations.value.filter((relation) => {
+  const from = clusterOfEntity.value[relation.from]
+  const to = clusterOfEntity.value[relation.to]
+  return Boolean(from && to && from !== to)
+}))
+
+// Severidad de alertas por entidad y relación (para insignias en el grafo)
+const entityAlertSeverity = computed(() => {
+  const map: Record<string, RiskLevel> = {}
+  cases.value.forEach((item) => item.alerts.forEach((alert) => alert.relationIds.forEach((relationId) => {
+    const relation = relationsById.value[relationId]
+    if (!relation) return
+    ;[relation.from, relation.to].forEach((id) => {
+      if (!map[id] || severityRank[alert.severity] > severityRank[map[id]]) map[id] = alert.severity
+    })
+  })))
+  return map
+})
+const relationAlertSeverity = computed(() => {
+  const map: Record<string, RiskLevel> = {}
+  cases.value.forEach((item) => item.alerts.forEach((alert) => alert.relationIds.forEach((relationId) => {
+    if (!map[relationId] || severityRank[alert.severity] > severityRank[map[relationId]]) map[relationId] = alert.severity
+  })))
+  return map
+})
+
+const caseEntitySeverities = computed(() => {
+  const map: Record<string, RiskLevel> = {}
+  selectedCase.value?.alerts.forEach((alert) => alert.relationIds.forEach((relationId) => {
+    const relation = relationsById.value[relationId]
+    if (!relation) return
+    ;[relation.from, relation.to].forEach((id) => {
+      if (!map[id] || severityRank[alert.severity] > severityRank[map[id]]) map[id] = alert.severity
+    })
+  }))
+  return map
+})
+
+const caseRelationSeverities = computed(() => {
+  const map: Record<string, RiskLevel> = {}
+  selectedCase.value?.alerts.forEach((alert) => alert.relationIds.forEach((relationId) => {
+    if (!map[relationId] || severityRank[alert.severity] > severityRank[map[relationId]]) map[relationId] = alert.severity
+  }))
+  return map
+})
+const alertsBySeverity = computed(() => ({
+  Alta: allAlerts.value.filter((alert) => alert.severity === 'Alta').length,
+  Media: allAlerts.value.filter((alert) => alert.severity === 'Media').length,
+  Baja: allAlerts.value.filter((alert) => alert.severity === 'Baja').length,
+}))
+
 const filteredCases = computed(() => {
   const needle = searchTerm.value.trim().toLocaleLowerCase('es')
   return cases.value.filter((item) => {
-    const person = entitiesById[item.personId]
-    const haystack = `${item.id} ${person?.label ?? ''} ${person?.attributes.find((attribute) => attribute.label === 'Distrito')?.value ?? ''} ${item.pattern}`.toLocaleLowerCase('es')
+    const clientNames = caseClients(item).map((client) => client.label).join(' ')
+    const district = caseDistrict(item)
+    const haystack = `${item.id} ${clientNames} ${district} ${item.pattern}`.toLocaleLowerCase('es')
     const matchesText = !needle || haystack.includes(needle)
     const matchesRisk = riskFilter.value === 'Todas' || item.risk === riskFilter.value
     const matchesStatus = statusFilter.value === 'Todos' || item.status === statusFilter.value
     return matchesText && matchesRisk && matchesStatus
   })
 })
+const pagedCases = computed(() => filteredCases.value.slice(0, visibleCaseCount.value))
 
 const allAlerts = computed(() => cases.value
   .flatMap((item) => item.alerts.map((alert) => ({ ...alert, caseId: item.id, casePattern: item.pattern, caseStatus: item.status })))
   .sort((a, b) => b.detectedAt.localeCompare(a.detectedAt)))
+const pagedAlerts = computed(() => allAlerts.value.slice(0, visibleAlertCount.value))
 
 const entitySearchResults = computed(() => {
   const needle = entityQuery.value.trim().toLocaleLowerCase('es')
   if (!needle) return []
-  return entities
+  return networkEntities.value
     .filter((entity) => entity.label.toLocaleLowerCase('es').includes(needle))
     .slice(0, 7)
 })
@@ -137,10 +261,10 @@ function caseChip(item: AlertCase): PanelCaseChip {
 
 const detail = computed<{ mode: 'entity'; data: EntityDetail } | { mode: 'relation'; data: RelationDetail } | null>(() => {
   if (panelRelationId.value) {
-    const relation = relationsById[panelRelationId.value]
+    const relation = relationsById.value[panelRelationId.value]
     if (!relation) return null
-    const from = entitiesById[relation.from]
-    const to = entitiesById[relation.to]
+    const from = entitiesById.value[relation.from]
+    const to = entitiesById.value[relation.to]
     if (!from || !to) return null
     const containingCases = cases.value.filter((item) => item.relationIds.includes(relation.id))
     const evidenceChips = cases.value.flatMap((item) => item.evidence
@@ -152,33 +276,18 @@ const detail = computed<{ mode: 'entity'; data: EntityDetail } | { mode: 'relati
       seenEvidence.add(chip.id)
       return true
     })
-    return {
-      mode: 'relation',
-      data: {
-        relation,
-        from,
-        to,
-        cases: containingCases.map(caseChip),
-        evidence: deduplicatedEvidence,
-      },
-    }
+    return { mode: 'relation', data: { relation, from, to, cases: containingCases.map(caseChip), evidence: deduplicatedEvidence } }
   }
   if (panelEntityId.value) {
-    const entity = entitiesById[panelEntityId.value]
+    const entity = entitiesById.value[panelEntityId.value]
     if (!entity) return null
-    const rows = relations
+    const rows = networkRelations.value
       .filter((relation) => relation.from === entity.id || relation.to === entity.id)
       .map((relation) => {
         const outgoing = relation.from === entity.id
         const otherId = outgoing ? relation.to : relation.from
-        const other = entitiesById[otherId]
-        return {
-          relation,
-          otherId,
-          otherLabel: other?.label ?? otherId,
-          otherType: other?.type ?? 'persona',
-          outgoing,
-        }
+        const other = entitiesById.value[otherId]
+        return { relation, otherId, otherLabel: other?.label ?? otherId, otherType: other?.type ?? 'persona', outgoing }
       })
     const linkedCases = cases.value.filter((item) => item.entityIds.includes(entity.id))
     return { mode: 'entity', data: { entity, relations: rows, cases: linkedCases.map(caseChip) } }
@@ -186,11 +295,32 @@ const detail = computed<{ mode: 'entity'; data: EntityDetail } | { mode: 'relati
   return null
 })
 
+// ---------- Configuración ----------
+const weights = ref({ ...initialWeights })
+const savedWeights = ref({ ...initialWeights })
+const riskThreshold = ref(80)
+const savedThreshold = ref(80)
+const ruleEnabled = ref(true)
+const r5Enabled = ref(true)
+const r6Enabled = ref(true)
+const agentStates = ref<Record<string, boolean>>({ explorador: true, analista: true, verificador: true, investigador: true, auditor: true })
+const configVersion = ref(1)
+const configJustification = ref('')
+const supervisorApproval = ref(false)
+const settingsSection = ref<SettingsSection>('criterios')
+const importInput = ref<HTMLInputElement>()
+const showImport = ref(false)
+const importMessage = ref('')
+const auditLog = ref<AuditEntry[]>([
+  { id: 'a1', text: 'Se generaron 8 alertas sobre la red global sintética', time: 'Hoy, 10:05', type: 'system' },
+  { id: 'a2', text: 'R-2836 marcada como relevante tras revisión', time: 'Hoy, 09:18', type: 'decision' },
+  { id: 'a3', text: 'Reglas de riesgo v1.3 ejecutadas', time: 'Hoy, 08:55', type: 'config' },
+])
+
 const totalWeight = computed(() => Object.values(weights.value).reduce((sum, item) => sum + item, 0))
 const configurationChanged = computed(() =>
   JSON.stringify(weights.value) !== JSON.stringify(savedWeights.value)
-  || riskThreshold.value !== savedThreshold.value
-  || ruleEnabled.value !== savedRuleEnabled.value,
+  || riskThreshold.value !== savedThreshold.value,
 )
 const thresholdValid = computed(() => riskThreshold.value >= 40 && riskThreshold.value <= 95)
 const configurationPreview = computed(() => cases.value.map((item) => {
@@ -200,23 +330,65 @@ const configurationPreview = computed(() => cases.value.map((item) => {
 const previewHighCount = computed(() => configurationPreview.value.filter((item) => item.risk === 'Alta').length)
 const changedScoreCount = computed(() => configurationPreview.value.filter((preview) => preview.score !== cases.value.find((item) => item.id === preview.id)?.score).length)
 
-function caseDistrict(item: AlertCase) {
-  return entitiesById[item.personId]?.attributes.find((attribute) => attribute.label === 'Distrito')?.value ?? '—'
+// ---------- Simulación en vivo ----------
+const simStatus = ref<'idle' | 'running' | 'paused' | 'done'>('idle')
+const simStepIndex = ref(0)
+const simSpeed = ref(1)
+const simLog = ref<SimLogEntry[]>([])
+let simTimer = 0
+const simulationCaseExists = computed(() => cases.value.some((item) => item.id === simulationCaseId))
+
+// ---------- Validación ----------
+const validationThreshold = ref(80)
+const baselineVersionMetrics = { precision: 0.78, recall: 0.72, f1: 0.75, falsePositiveRate: 0.18 }
+const calibration = computed(() => {
+  const threshold = validationThreshold.value
+  return {
+    alta: cases.value.filter((item) => item.score >= threshold).length,
+    media: cases.value.filter((item) => item.score >= 45 && item.score < threshold).length,
+    baja: cases.value.filter((item) => item.score < 45).length,
+  }
+})
+
+// ---------- Utilidades ----------
+function caseClients(item: AlertCase): Entity[] {
+  return item.clientIds.map((id) => entitiesById.value[id]).filter((entity): entity is Entity => Boolean(entity))
 }
 
-function casePersonLabel(item: AlertCase) {
-  return entitiesById[item.personId]?.label ?? item.personId
+function caseDistrict(item: AlertCase) {
+  return caseClients(item)[0]?.attributes.find((attribute) => attribute.label === 'Distrito')?.value ?? '—'
+}
+
+function caseClientsLabel(item: AlertCase) {
+  const clients = caseClients(item)
+  if (!clients.length) return '—'
+  return clients.length > 1 ? `${clients[0].label} +${clients.length - 1}` : clients[0].label
 }
 
 function caseDetectedAt(item: AlertCase) {
   return item.alerts.map((alert) => alert.detectedAt).sort((a, b) => b.localeCompare(a))[0] ?? ''
 }
 
+function clientEvidenceCount(item: AlertCase, clientId: string) {
+  const clientRelations = new Set(item.relationIds.filter((relationId) => {
+    const relation = relationsById.value[relationId]
+    return relation?.from === clientId || relation?.to === clientId
+  }))
+  return item.evidence.filter((entry) => entry.relationIds.some((relationId) => clientRelations.has(relationId))).length
+}
+
+function clientRelationCount(item: AlertCase, clientId: string) {
+  return item.relationIds.filter((relationId) => {
+    const relation = relationsById.value[relationId]
+    return relation?.from === clientId || relation?.to === clientId
+  }).length
+}
+
 function relationChip(relationId: string) {
-  const relation = relationsById[relationId]
+  const relation = relationsById.value[relationId]
   if (!relation) return relationId
-  const from = entitiesById[relation.from]?.label ?? relation.from
-  const to = entitiesById[relation.to]?.label ?? relation.to
+  const from = entitiesById.value[relation.from]?.label ?? relation.from
+  const to = entitiesById.value[relation.to]?.label ?? relation.to
   return relation.direction === 'bidireccional' ? `${from} ↔ ${to}` : `${from} → ${to}`
 }
 
@@ -300,6 +472,12 @@ function startNextReview() {
   openCaseDetail(next, next.alerts[0]?.id ?? '')
 }
 
+function scrollToEvidence(id: string) {
+  document.getElementById(`ev-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  flashEvidenceId.value = id
+  window.setTimeout(() => (flashEvidenceId.value = ''), 1600)
+}
+
 function addAudit(text: string, type: AuditEntry['type'] = 'decision') {
   auditLog.value.unshift({
     id: crypto.randomUUID(),
@@ -321,7 +499,7 @@ function useDemoSummary() {
   const item = selectedCase.value
   if (!item) return
   const facts = item.evidence.map((entry) => `${entry.title} [${entry.id}]`).join('; ')
-  aiSummary.value = `El caso ${item.id} presenta ${item.relationIds.length} relaciones relevantes y una prioridad de revisión de ${item.score}/100. La evidencia disponible registra ${facts}. Estos hallazgos son señales para revisión y no confirman fraude. Se recomienda validar el contexto de los vínculos antes de determinar los siguientes pasos.`
+  aiSummary.value = `El caso ${item.id} involucra a ${caseClients(item).map((client) => client.label).join(', ')} y presenta ${item.relationIds.length} relaciones relevantes con prioridad de revisión de ${item.score}/100. La evidencia disponible registra ${facts}. Estos hallazgos son señales para revisión y no confirman fraude. Se recomienda validar el contexto de los vínculos antes de determinar los siguientes pasos.`
   aiState.value = 'fallback'
 }
 
@@ -389,6 +567,18 @@ function calculateScore(item: AlertCase, nextWeights: typeof initialWeights, nex
   return Math.max(0, Math.min(100, Math.round(baseline + delta - ruleAdjustment)))
 }
 
+function persistOperationalConfig() {
+  localStorage.setItem('trama-config', JSON.stringify({
+    weights: savedWeights.value,
+    threshold: savedThreshold.value,
+    ruleEnabled: ruleEnabled.value,
+    r5Enabled: r5Enabled.value,
+    r6Enabled: r6Enabled.value,
+    agents: agentStates.value,
+    version: configVersion.value,
+  }))
+}
+
 function saveConfiguration() {
   if (totalWeight.value !== 100) {
     showToast('Las ponderaciones deben sumar 100 %')
@@ -397,18 +587,12 @@ function saveConfiguration() {
   if (!thresholdValid.value || configJustification.value.trim().length < 8 || !supervisorApproval.value) return
   savedWeights.value = { ...weights.value }
   savedThreshold.value = riskThreshold.value
-  savedRuleEnabled.value = ruleEnabled.value
   cases.value.forEach((item) => {
-    item.score = calculateScore(item, savedWeights.value, savedRuleEnabled.value)
+    item.score = calculateScore(item, savedWeights.value, ruleEnabled.value)
     item.risk = item.score >= savedThreshold.value ? 'Alta' : item.score >= 45 ? 'Media' : 'Baja'
   })
   configVersion.value += 1
-  localStorage.setItem('trama-config', JSON.stringify({
-    weights: savedWeights.value,
-    threshold: savedThreshold.value,
-    ruleEnabled: savedRuleEnabled.value,
-    version: configVersion.value,
-  }))
+  persistOperationalConfig()
   addAudit(`Configuración v${configVersion.value} guardada: ${configJustification.value.trim()}`, 'config')
   configJustification.value = ''
   supervisorApproval.value = false
@@ -418,17 +602,39 @@ function saveConfiguration() {
 function resetConfiguration() {
   weights.value = { ...savedWeights.value }
   riskThreshold.value = savedThreshold.value
-  ruleEnabled.value = savedRuleEnabled.value
   configJustification.value = ''
   supervisorApproval.value = false
   showToast('Se descartaron los cambios sin guardar')
+}
+
+function toggleRule(ruleId: string, next: boolean) {
+  if (ruleId === 'R-04') ruleEnabled.value = next
+  else if (ruleId === 'R-05') r5Enabled.value = next
+  else if (ruleId === 'R-06') r6Enabled.value = next
+  addAudit(`Regla ${ruleId} ${next ? 'activada' : 'desactivada'} (control operativo)`, 'config')
+  showToast(`Regla ${ruleId} ${next ? 'activada' : 'desactivada'}`)
+  persistOperationalConfig()
+}
+
+function ruleState(ruleId: string) {
+  if (ruleId === 'R-04') return ruleEnabled.value
+  if (ruleId === 'R-05') return r5Enabled.value
+  return r6Enabled.value
+}
+
+function toggleAgent(agentId: string, next: boolean) {
+  agentStates.value = { ...agentStates.value, [agentId]: next }
+  addAudit(`Agente ${agentId} ${next ? 'activado' : 'desactivado'} (permisos de solo lectura mantenidos)`, 'config')
+  showToast(`Agente ${agentId} ${next ? 'activado' : 'desactivado'}`)
+  persistOperationalConfig()
 }
 
 function downloadReport() {
   const item = selectedCase.value
   const report = [
     `Caso ${item.id} — Plataforma demostrativa Trama`,
-    `Solicitante sintético: ${casePersonLabel(item)} · ${caseDistrict(item)}`,
+    `Clientes sintéticos: ${caseClients(item).map((client) => client.label).join(', ')}`,
+    `Zona: ${caseDistrict(item)} · Producto: ${item.product}`,
     `Prioridad de investigación: ${item.score}/100 (${item.risk}) · Estado: ${item.status}`,
     `Detectada: ${formatDateTime(caseDetectedAt(item))}`,
     '',
@@ -447,6 +653,17 @@ function downloadReport() {
   link.click()
   URL.revokeObjectURL(url)
   showToast(`Caso ${item.id} descargado`)
+}
+
+function downloadAudit() {
+  const report = auditLog.value.map((entry) => `[${entry.time}] ${entry.type} · ${entry.text}`).join('\n')
+  const url = URL.createObjectURL(new Blob([report], { type: 'text/plain;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = 'auditoria-trama.txt'
+  link.click()
+  URL.revokeObjectURL(url)
+  showToast('Registro de auditoría descargado')
 }
 
 function triggerImport() {
@@ -522,6 +739,7 @@ function resetDemoData() {
   globalCaseFilter.value = 'all'
   closePanel()
   activeAlertId.value = ''
+  resetSimulation(true)
   addAudit('Dataset sintético de demostración restaurado', 'system')
   showToast('Datos de demostración restaurados')
 }
@@ -541,23 +759,99 @@ function globalSearchKey(event: KeyboardEvent) {
   }
 }
 
+// ---------- Simulación ----------
+function runSimStep(index: number) {
+  const step = simulationSteps[index]
+  if (!step) {
+    simStatus.value = 'done'
+    return
+  }
+  step.entityIds?.forEach((id) => {
+    const entity = simulationEntities.find((item) => item.id === id)
+    if (entity && !simEntities.value.some((item) => item.id === id)) simEntities.value.push(entity)
+  })
+  step.relationIds?.forEach((id) => {
+    const relation = simulationRelations.find((item) => item.id === id)
+    if (relation && !simRelations.value.some((item) => item.id === id)) simRelations.value.push(relation)
+  })
+  simLog.value.unshift({ id: index, step })
+  if (step.kind === 'alerta' && !simulationCaseExists.value) {
+    cases.value.push(buildSimulationCase())
+    addAudit(`${simulationCaseId}: caso generado por la simulación en vivo`, 'system')
+  }
+  simStepIndex.value = index + 1
+  if (simStepIndex.value >= simulationSteps.length) {
+    simStatus.value = 'done'
+    return
+  }
+  if (simStatus.value === 'running') {
+    simTimer = window.setTimeout(() => runSimStep(simStepIndex.value), 2100 / simSpeed.value)
+  }
+}
+
+function startSimulation() {
+  if (simStatus.value === 'done') resetSimulation(true)
+  if (simStepIndex.value >= simulationSteps.length) return
+  simStatus.value = 'running'
+  simTimer = window.setTimeout(() => runSimStep(simStepIndex.value), 400)
+}
+
+function pauseSimulation() {
+  window.clearTimeout(simTimer)
+  if (simStatus.value === 'running') simStatus.value = 'paused'
+}
+
+function stepOnceSimulation() {
+  if (simStatus.value === 'running' || simStatus.value === 'done') return
+  runSimStep(simStepIndex.value)
+}
+
+function resetSimulation(silent = false) {
+  window.clearTimeout(simTimer)
+  simStatus.value = 'idle'
+  simStepIndex.value = 0
+  simLog.value = []
+  simEntities.value = []
+  simRelations.value = []
+  const index = cases.value.findIndex((item) => item.id === simulationCaseId)
+  if (index !== -1) cases.value.splice(index, 1)
+  if (!silent) showToast('Simulación reiniciada')
+}
+
+function completeSimulationReview() {
+  const item = cases.value.find((entry) => entry.id === simulationCaseId)
+  if (!item) return
+  item.status = 'En revisión'
+  addAudit(`${simulationCaseId}: supervisor toma el caso para revisión humana`)
+  showToast(`${simulationCaseId} asignado a revisión humana`)
+}
+
+function runValidation() {
+  addAudit('Validación re-ejecutada sobre 60 escenarios sintéticos', 'system')
+  showToast('Validación re-ejecutada sobre 60 escenarios')
+}
+
 watch(searchTerm, (value) => {
   if (value.trim()) currentView.value = 'cases'
 })
 
+watch(currentView, (view) => {
+  if (view === 'validation') validationThreshold.value = savedThreshold.value
+})
+
 onMounted(() => {
   window.addEventListener('keydown', globalSearchKey)
-  const saved = localStorage.getItem('trama-cases-v2')
+  const saved = localStorage.getItem('trama-cases-v3')
   if (saved) {
     try {
       const parsed = JSON.parse(saved) as AlertCase[]
-      if (Array.isArray(parsed) && parsed.every((item) => item && typeof item.id === 'string' && Array.isArray(item.alerts))) {
+      if (Array.isArray(parsed) && parsed.every((item) => item && typeof item.id === 'string' && Array.isArray(item.clientIds) && Array.isArray(item.alerts))) {
         cases.value = parsed
       } else {
-        localStorage.removeItem('trama-cases-v2')
+        localStorage.removeItem('trama-cases-v3')
       }
     } catch {
-      localStorage.removeItem('trama-cases-v2')
+      localStorage.removeItem('trama-cases-v3')
     }
   }
   const storedLog = localStorage.getItem('trama-audit')
@@ -575,14 +869,20 @@ onMounted(() => {
         weights: typeof initialWeights
         threshold: number
         ruleEnabled: boolean
+        r5Enabled?: boolean
+        r6Enabled?: boolean
+        agents?: Record<string, boolean>
         version: number
       }
       weights.value = { ...initialWeights, ...config.weights }
       savedWeights.value = { ...weights.value }
       riskThreshold.value = config.threshold
       savedThreshold.value = config.threshold
+      validationThreshold.value = config.threshold
       ruleEnabled.value = config.ruleEnabled
-      savedRuleEnabled.value = config.ruleEnabled
+      r5Enabled.value = config.r5Enabled ?? true
+      r6Enabled.value = config.r6Enabled ?? true
+      if (config.agents) agentStates.value = { ...agentStates.value, ...config.agents }
       configVersion.value = config.version
     } catch {
       localStorage.removeItem('trama-config')
@@ -590,7 +890,11 @@ onMounted(() => {
   }
 })
 
-watch(cases, (value) => localStorage.setItem('trama-cases-v2', JSON.stringify(value)), { deep: true })
+onBeforeUnmount(() => {
+  window.clearTimeout(simTimer)
+})
+
+watch(cases, (value) => localStorage.setItem('trama-cases-v3', JSON.stringify(value.filter((item) => item.id !== simulationCaseId))), { deep: true })
 watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(value)), { deep: true })
 </script>
 
@@ -653,7 +957,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           <div>
             <div class="eyebrow"><span class="eyebrow-dot"></span> VISTA GENERAL · DATOS SINTÉTICOS</div>
             <h1>Red global de Caja Trujillo</h1>
-            <p>{{ entities.length }} entidades y {{ relations.length }} relaciones en una sola red compartida. Los {{ cases.length }} casos activos son subconjuntos de esta red: filtra, explora y selecciona cualquier entidad o relación.</p>
+            <p>{{ networkEntities.length }} entidades, {{ networkRelations.length }} relaciones y {{ cases.length }} casos en una red compartida, organizada en {{ networkClusters.length }} grupos. Los casos son subconjuntos de esta red.</p>
           </div>
           <div class="global-controls">
             <label class="select-control">
@@ -675,7 +979,18 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
                 </button>
               </div>
             </div>
+            <button class="icon-button" :aria-label="globalExpanded ? 'Reducir lienzo' : 'Ampliar lienzo'" @click="globalExpanded = !globalExpanded">
+              <Minimize2 v-if="globalExpanded" :size="16" /><Maximize2 v-else :size="16" />
+            </button>
           </div>
+        </div>
+
+        <div class="alert-legend-row">
+          <span class="alert-legend-title">ALERTAS EN LA RED</span>
+          <span class="alert-legend-chip chip-alta"><ShieldAlert :size="13" /> {{ alertsBySeverity.Alta }} alta</span>
+          <span class="alert-legend-chip chip-media"><AlertTriangle :size="13" /> {{ alertsBySeverity.Media }} media</span>
+          <span class="alert-legend-chip chip-baja"><CircleAlert :size="13" /> {{ alertsBySeverity.Baja }} baja</span>
+          <span class="alert-legend-note">{{ crossGroupEdges.length }} conexiones entre grupos · las insignias sobre entidades y relaciones indican la severidad de la alerta activa</span>
         </div>
 
         <div v-if="filterCase" class="filter-banner">
@@ -684,14 +999,17 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           <button class="text-button" @click="globalCaseFilter = 'all'">Ver toda la red <ArrowRight :size="13" /></button>
         </div>
 
-        <div class="global-canvas-wrap">
+        <div class="global-canvas-wrap" :class="{ 'canvas-expanded': globalExpanded }">
           <GraphCanvas
-            :entities="entities"
-            :relations="relations"
+            :entities="networkEntities"
+            :relations="networkRelations"
             :selected-entity-id="panelEntityId || null"
             :selected-relation-id="panelRelationId || null"
             :highlight-entity-ids="highlightEntityIds"
             :highlight-relation-ids="highlightRelationIds"
+            :clusters="networkClusters"
+            :entity-severities="entityAlertSeverity"
+            :relation-severities="relationAlertSeverity"
             @select-entity="onCanvasEntity"
             @select-relation="onCanvasRelation"
           />
@@ -715,7 +1033,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           <div>
             <div class="eyebrow"><span class="eyebrow-dot"></span> COLA DE INVESTIGACIÓN</div>
             <h1>Casos</h1>
-            <p>Cada caso es un subconjunto de la red global con alertas priorizadas. Abre un caso para revisar su grafo, evidencia y decisiones en una sola pantalla.</p>
+            <p>Cada caso agrupa a varios clientes y entidades relacionadas de la red. Abre un caso para revisar su grafo, alertas, evidencia y decisiones en una sola pantalla.</p>
           </div>
           <button class="button button-secondary" @click="showImport = true"><Upload :size="15" /> Cargar datos</button>
         </div>
@@ -730,11 +1048,11 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
 
         <div class="case-table-wrap">
           <table class="case-table">
-            <thead><tr><th>Caso</th><th>Solicitante</th><th>Patrón detectado</th><th>Detectada</th><th>Prioridad</th><th>Estado</th><th aria-label="Abrir caso"></th></tr></thead>
+            <thead><tr><th>Caso</th><th>Clientes</th><th>Patrón detectado</th><th>Detectada</th><th>Prioridad</th><th>Estado</th><th aria-label="Abrir caso"></th></tr></thead>
             <tbody>
-              <tr v-for="item in filteredCases" :key="item.id" @click="openCaseDetail(item, item.alerts[0]?.id ?? '')">
+              <tr v-for="item in pagedCases" :key="item.id" @click="openCaseDetail(item, item.alerts[0]?.id ?? '')">
                 <td><span class="case-id">{{ item.id }}</span></td>
-                <td><span class="table-person"><span class="person-dot" :class="riskClass(item.risk)"><component :is="entityIcons.persona" :size="16" /></span><span><strong>{{ casePersonLabel(item) }}</strong><small>{{ caseDistrict(item) }}</small></span></span></td>
+                <td><span class="table-person"><span class="person-dot" :class="riskClass(item.risk)"><component :is="entityIcons.persona" :size="16" /></span><span><strong>{{ caseClientsLabel(item) }}</strong><small>{{ caseClients(item).length }} {{ caseClients(item).length === 1 ? 'cliente' : 'clientes' }} · {{ caseDistrict(item) }}</small></span></span></td>
                 <td><span class="pattern-title">{{ item.pattern }}</span><small class="pattern-sub">{{ item.alerts.length }} alertas · {{ item.relationIds.length }} relaciones</small></td>
                 <td><span class="cell-time"><Clock3 :size="13" /> {{ formatDateTime(caseDetectedAt(item)) }}</span></td>
                 <td><span class="risk-score"><strong>{{ item.score }}</strong><span class="risk-pill" :class="riskClass(item.risk)">{{ item.risk }}</span></span></td>
@@ -745,19 +1063,22 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             </tbody>
           </table>
         </div>
+        <button v-if="filteredCases.length > visibleCaseCount" class="show-more" @click="visibleCaseCount += 24">
+          Mostrar más casos ({{ visibleCaseCount }} de {{ filteredCases.length }})
+        </button>
         <p class="page-footnote"><Shield :size="13" /> Una prioridad alta indica atención prioritaria, no fraude confirmado.</p>
       </section>
 
       <section v-else-if="currentView === 'case'" class="view view-case">
         <div class="case-topbar">
           <button class="back-link" @click="navigate('cases')"><ChevronLeft :size="15" /> Casos</button>
-          <span class="case-topbar-person">
-            <span class="person-dot" :class="riskClass(selectedCase?.risk ?? 'Baja')"><component :is="entityIcons.persona" :size="18" /></span>
-            <span class="case-topbar-copy">
-              <strong>{{ casePersonLabel(selectedCase) }}</strong>
-              <small><span class="mono">{{ selectedCase?.id }}</span> · {{ selectedCase?.product }} · {{ caseDistrict(selectedCase) }} · <Clock3 :size="12" /> detectada {{ formatDateTime(caseDetectedAt(selectedCase)) }}</small>
+          <div class="case-topbar-clients">
+            <span v-for="client in caseClients(selectedCase)" :key="client.id" class="client-chip" :class="riskClass(selectedCase?.risk ?? 'Baja')">
+              <component :is="entityIcons.persona" :size="14" />
+              <span>{{ client.label }}</span>
             </span>
-          </span>
+            <span class="client-extra mono-tag">{{ selectedCase?.entityIds.length }} entidades · {{ selectedCase?.relationIds.length }} relaciones</span>
+          </div>
           <span class="status-pill" :class="statusClass(selectedCase?.status ?? 'Pendiente')"><span></span>{{ selectedCase?.status }}</span>
           <div class="head-actions">
             <button class="button button-secondary" @click="viewCaseInGlobal(selectedCase)"><Network :size="15" /> Ver en red global</button>
@@ -781,14 +1102,21 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           <div class="case-graph">
             <div class="panel graph-panel">
               <div class="panel-head">
-                <div><h2>Red del caso</h2><p>{{ caseEntities.length }} entidades · {{ caseRelations.length }} relaciones · {{ casePersonLabel(selectedCase) }} como entidad central</p></div>
+                <div><h2>Red del caso</h2><p>{{ caseEntities.length }} entidades · {{ caseRelations.length }} relaciones · los clientes se muestran con borde reforzado</p></div>
+                <button class="icon-button" :aria-label="caseCanvasExpanded ? 'Reducir lienzo' : 'Ampliar lienzo'" @click="caseCanvasExpanded = !caseCanvasExpanded">
+                  <Minimize2 v-if="caseCanvasExpanded" :size="16" /><Maximize2 v-else :size="16" />
+                </button>
               </div>
               <GraphCanvas
                 class="case-canvas"
+                :class="{ 'case-canvas-expanded': caseCanvasExpanded }"
                 :entities="caseEntities"
                 :relations="caseRelations"
                 :selected-entity-id="panelEntityId || null"
                 :selected-relation-id="panelRelationId || null"
+                :client-ids="selectedCase?.clientIds ?? []"
+                :entity-severities="caseEntitySeverities"
+                :relation-severities="caseRelationSeverities"
                 @select-entity="onCanvasEntity"
                 @select-relation="onCanvasRelation"
               />
@@ -810,7 +1138,21 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             />
 
             <section class="panel">
-              <div class="panel-head"><div><h2>Alertas que motivaron el caso</h2><p>Cada alerta indica las relaciones y evidencias que la generaron</p></div><span class="mono-tag">{{ selectedCase?.alerts.length }}</span></div>
+              <div class="panel-head"><div><h2>Clientes vinculados</h2><p>Se distinguen del resto de entidades del caso</p></div><span class="mono-tag">{{ caseClients(selectedCase).length }}</span></div>
+              <div class="client-rows">
+                <button v-for="client in caseClients(selectedCase)" :key="client.id" class="client-row" @click="openEntity(client.id)">
+                  <span class="client-row-icon"><UserRound :size="17" /></span>
+                  <span class="client-row-body">
+                    <strong>{{ client.label }}</strong>
+                    <small>{{ client.attributes.find((attribute) => attribute.label === 'Distrito')?.value ?? '—' }} · {{ clientRelationCount(selectedCase, client.id) }} relaciones en el caso</small>
+                  </span>
+                  <span class="mono-tag">{{ clientEvidenceCount(selectedCase, client.id) }} evidencias</span>
+                </button>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head"><div><h2>Alertas que motivaron el caso</h2><p>Cada alerta indica eventos, relaciones y evidencias que la generaron</p></div><span class="mono-tag">{{ selectedCase?.alerts.length }}</span></div>
               <div class="case-alerts">
                 <article
                   v-for="alert in selectedCase?.alerts"
@@ -836,7 +1178,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
                   </div>
                   <div class="chip-row">
                     <span class="chip-row-label">EVIDENCIA</span>
-                    <span v-for="evidenceId in alert.evidenceIds" :key="evidenceId" class="evidence-chip">{{ evidenceId }}</span>
+                    <button v-for="evidenceId in alert.evidenceIds" :key="evidenceId" class="evidence-chip" @click="scrollToEvidence(evidenceId)">{{ evidenceId }}</button>
                   </div>
                 </article>
               </div>
@@ -845,7 +1187,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             <section class="panel">
               <div class="panel-head"><div><h2>Evidencia del caso</h2><p>Datos trazables con fuente, confianza y relaciones implicadas</p></div><span class="mono-tag">{{ selectedCase?.evidence.length }}</span></div>
               <div class="evidence-list">
-                <article v-for="entry in selectedCase?.evidence" :key="entry.id" class="evidence-item">
+                <article v-for="entry in selectedCase?.evidence" :id="`ev-${entry.id}`" :key="entry.id" class="evidence-item" :class="{ 'evidence-flash': flashEvidenceId === entry.id }">
                   <div class="evidence-marker" :class="`evidence-${entry.kind}`"><component :is="evidenceIcon(entry.kind)" :size="16" /></div>
                   <div class="evidence-content">
                     <div class="evidence-title-line"><strong>{{ entry.title }}</strong><span class="evidence-id">{{ entry.id }}</span></div>
@@ -943,7 +1285,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
         </div>
 
         <div class="alert-feed">
-          <article v-for="alert in allAlerts" :key="alert.id" class="alert-row" @click="openCaseById(alert.caseId, alert.id)">
+          <article v-for="alert in pagedAlerts" :key="alert.id" class="alert-row" @click="openCaseById(alert.caseId, alert.id)">
             <span class="alert-severity" :class="riskClass(alert.severity)"><component :is="severityIcon(alert.severity)" :size="17" /></span>
             <div class="alert-row-body">
               <div class="alert-row-top">
@@ -968,17 +1310,105 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             <ChevronDown :size="16" class="row-chevron" />
           </article>
         </div>
+        <button v-if="allAlerts.length > visibleAlertCount" class="show-more" @click="visibleAlertCount += 40">
+          Mostrar más alertas ({{ visibleAlertCount }} de {{ allAlerts.length }})
+        </button>
         <p class="page-footnote"><Shield :size="13" /> Una alerta orienta la prevención y la investigación; nunca aprueba, rechaza ni determina culpabilidad.</p>
+      </section>
+
+      <section v-else-if="currentView === 'live'" class="view view-live">
+        <div class="view-head">
+          <div>
+            <div class="eyebrow"><span class="eyebrow-dot"></span> PIPELINE AUTOMATIZADO · SIMULACIÓN INTERACTIVA</div>
+            <h1>Sistema en vivo</h1>
+            <p>Observa cómo crece la red, cómo los agentes incorporan y relacionan información, verifican, buscan indicadores de riesgo y generan alertas para el supervisor.</p>
+          </div>
+          <div class="live-progress">
+            <span class="mono-tag">PASO {{ Math.min(simStepIndex, simulationSteps.length) }} DE {{ simulationSteps.length }}</span>
+            <span class="status-pill" :class="simStatus === 'running' ? 'status-review' : simStatus === 'done' ? 'status-relevant' : 'status-pending'"><span></span>{{ simStatus === 'running' ? 'Ejecutando' : simStatus === 'paused' ? 'En pausa' : simStatus === 'done' ? 'Completado' : 'En espera' }}</span>
+          </div>
+        </div>
+
+        <div class="live-layout">
+          <div class="live-canvas-wrap">
+            <GraphCanvas
+              :entities="networkEntities"
+              :relations="networkRelations"
+              :selected-entity-id="panelEntityId || null"
+              :selected-relation-id="panelRelationId || null"
+              :clusters="networkClusters"
+              :entity-severities="entityAlertSeverity"
+              :relation-severities="relationAlertSeverity"
+              @select-entity="onCanvasEntity"
+              @select-relation="onCanvasRelation"
+            />
+            <DetailPanel
+              v-if="detail"
+              class="global-detail"
+              :mode="detail.mode"
+              :entity-detail="detail.mode === 'entity' ? detail.data : null"
+              :relation-detail="detail.mode === 'relation' ? detail.data : null"
+              @close="closePanel"
+              @open-entity="openEntity"
+              @open-case="openCaseById"
+              @select-relation="openRelation"
+            />
+          </div>
+
+          <aside class="live-console">
+            <div class="live-console-head">
+              <h2>Consola de agentes</h2>
+              <span class="mono-tag">{{ simLog.length }} eventos · {{ simEntities.length }} entidades nuevas</span>
+            </div>
+            <div class="live-log" aria-live="polite">
+              <div v-for="entry in simLog" :key="entry.id" class="live-log-entry" :class="`live-${entry.step.kind}`">
+                <span class="live-log-icon"><component :is="agentIcons[entry.step.kind]" :size="13" /></span>
+                <span class="live-log-body">
+                  <strong>{{ agentLabels[entry.step.kind] }} <small>{{ entry.step.at }}</small></strong>
+                  <span>{{ entry.step.text }}</span>
+                </span>
+              </div>
+              <div v-if="!simLog.length" class="live-empty">
+                <Zap :size="20" />
+                <strong>Simulación lista para iniciar</strong>
+                <span>Pulsa iniciar para ver cómo los agentes incorporan datos, verifican y generan alertas sobre la red.</span>
+              </div>
+            </div>
+            <div class="live-controls">
+              <button v-if="simStatus !== 'running'" class="button button-primary" @click="startSimulation"><Play :size="14" /> {{ simStatus === 'paused' ? 'Continuar' : simStatus === 'done' ? 'Volver a ejecutar' : 'Iniciar simulación' }}</button>
+              <button v-else class="button button-secondary" @click="pauseSimulation"><Pause :size="14" /> Pausar</button>
+              <button class="button button-tertiary" :disabled="simStatus === 'running' || simStatus === 'done'" @click="stepOnceSimulation"><SkipForward :size="14" /> Paso</button>
+              <button class="button button-quiet" @click="resetSimulation()"><RotateCcw :size="14" /> Reiniciar</button>
+              <label class="select-control live-speed">
+                <span>Velocidad</span>
+                <select v-model.number="simSpeed" aria-label="Velocidad de la simulación">
+                  <option :value="1">1×</option>
+                  <option :value="2">2×</option>
+                  <option :value="4">4×</option>
+                </select>
+              </label>
+            </div>
+            <div v-if="simulationCaseExists" class="live-handoff">
+              <strong>Caso {{ simulationCaseId }} listo para revisión humana</strong>
+              <small>El flujo automatizado terminó. La decisión final corresponde al supervisor.</small>
+              <div class="live-handoff-actions">
+                <button class="button button-primary" @click="openCaseById(simulationCaseId)"><FolderKanban :size="14" /> Abrir caso</button>
+                <button class="button button-secondary" @click="completeSimulationReview"><UserRound :size="14" /> Tomar para revisión</button>
+              </div>
+            </div>
+          </aside>
+        </div>
+        <p class="page-footnote"><Shield :size="13" /> Los agentes no modifican datos fuente, no cambian reglas y no toman decisiones: organizan la evidencia para revisión humana.</p>
       </section>
 
       <section v-else-if="currentView === 'validation'" class="view">
         <div class="view-head">
           <div>
-            <div class="eyebrow"><span class="eyebrow-dot"></span> EVALUACIÓN CON ESCENARIOS SINTÉTICOS</div>
-            <h1>Validación del modelo</h1>
-            <p>Contrasta señales y contexto en 60 escenarios sintéticos etiquetados.</p>
+            <div class="eyebrow"><span class="eyebrow-dot"></span> CALIDAD DEL MODELO · ESCENARIOS SINTÉTICOS</div>
+            <h1>Validación</h1>
+            <p>Métricas sobre 60 escenarios sintéticos etiquetados, calibración de umbrales y comparación entre versiones de configuración.</p>
           </div>
-          <span class="version-badge"><Activity :size="14" /> Dataset sintético</span>
+          <button class="button button-secondary" @click="runValidation"><RotateCcw :size="14" /> Volver a ejecutar</button>
         </div>
 
         <div class="metric-strip">
@@ -988,61 +1418,104 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           <div class="strip-item"><span>Falsos positivos</span><strong>{{ Math.round(demoMetrics.falsePositiveRate * 100) }}<small>%</small></strong><small>coincidencias legítimas</small></div>
         </div>
 
+        <div class="validation-columns">
+          <div class="validation-col">
+            <section class="panel">
+              <div class="panel-head"><div><h2>Calibración de umbrales</h2><p>Distribución de casos según el umbral de prioridad alta</p></div><span class="mono-tag">DEMO</span></div>
+              <div class="calibration">
+                <div class="calibration-scale">
+                  <span>40</span>
+                  <input v-model.number="validationThreshold" type="range" min="40" max="95" aria-label="Umbral de prioridad alta en validación" />
+                  <span>95</span>
+                </div>
+                <div class="calibration-rows">
+                  <div class="calibration-row"><span class="risk-pill risk-alta">Alta</span><span class="calibration-desc">score ≥ {{ validationThreshold }}</span><strong>{{ calibration.alta }} casos</strong></div>
+                  <div class="calibration-row"><span class="risk-pill risk-media">Media</span><span class="calibration-desc">45 a {{ validationThreshold - 1 }}</span><strong>{{ calibration.media }} casos</strong></div>
+                  <div class="calibration-row"><span class="risk-pill risk-baja">Baja</span><span class="calibration-desc">score &lt; 45</span><strong>{{ calibration.baja }} casos</strong></div>
+                </div>
+                <div class="calibration-note"><CircleHelp :size="13" /> Ajuste exploratorio: aplica el umbral en Configuración con justificación y aprobación para activar una nueva versión.</div>
+                <button class="text-button" @click="navigate('settings')">Ir a Configuración <ArrowRight :size="13" /></button>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head"><div><h2>Matriz de escenarios</h2><p>Clasificación en esta demostración</p></div></div>
+              <div class="confusion-rows">
+                <div class="confusion-row confusion-header"><span>Resultado</span><span>Casos</span><span>Lectura</span></div>
+                <div class="confusion-row"><span><i class="matrix-dot matrix-tp"></i>Señal relevante identificada</span><strong>{{ demoValidationCounts.truePositive }}</strong><small>Positivo correctamente priorizado</small></div>
+                <div class="confusion-row"><span><i class="matrix-dot matrix-tn"></i>Vínculo legítimo contextualizado</span><strong>{{ demoValidationCounts.trueNegative }}</strong><small>Sin escalamiento automático</small></div>
+                <div class="confusion-row"><span><i class="matrix-dot matrix-fp"></i>Casos por revisar</span><strong>{{ demoValidationCounts.falsePositive + demoValidationCounts.falseNegative }}</strong><small>Falsas alertas y señales omitidas</small></div>
+              </div>
+            </section>
+          </div>
+
+          <div class="validation-col">
+            <section class="panel">
+              <div class="panel-head"><div><h2>Comparación entre versiones</h2><p>Configuración v1 frente a la versión vigente v{{ configVersion }}</p></div><Activity :size="16" class="muted-icon" /></div>
+              <div class="comparison-rows">
+                <div class="comparison-row comparison-header"><span>Métrica</span><span>v1 base</span><span>v{{ configVersion }}</span><span>Tendencia</span></div>
+                <div class="comparison-row"><span>Precisión</span><strong>{{ Math.round(baselineVersionMetrics.precision * 100) }}%</strong><strong>{{ Math.round(demoMetrics.precision * 100) }}%</strong><span class="trend-up"><ArrowUpRight :size="13" /> +{{ Math.round((demoMetrics.precision - baselineVersionMetrics.precision) * 100) }} pp</span></div>
+                <div class="comparison-row"><span>Recall</span><strong>{{ Math.round(baselineVersionMetrics.recall * 100) }}%</strong><strong>{{ Math.round(demoMetrics.recall * 100) }}%</strong><span class="trend-up"><ArrowUpRight :size="13" /> +{{ Math.round((demoMetrics.recall - baselineVersionMetrics.recall) * 100) }} pp</span></div>
+                <div class="comparison-row"><span>F1</span><strong>{{ Math.round(baselineVersionMetrics.f1 * 100) }}%</strong><strong>{{ Math.round(demoMetrics.f1 * 100) }}%</strong><span class="trend-up"><ArrowUpRight :size="13" /> +{{ Math.round((demoMetrics.f1 - baselineVersionMetrics.f1) * 100) }} pp</span></div>
+                <div class="comparison-row"><span>Falsos positivos</span><strong>{{ Math.round(baselineVersionMetrics.falsePositiveRate * 100) }}%</strong><strong>{{ Math.round(demoMetrics.falsePositiveRate * 100) }}%</strong><span class="trend-down"><ArrowUpRight :size="13" /> −{{ Math.round((baselineVersionMetrics.falsePositiveRate - demoMetrics.falsePositiveRate) * 100) }} pp</span></div>
+              </div>
+              <div class="calibration-note"><CircleHelp :size="13" /> Resultados sobre escenarios etiquetados; no representan desempeño con datos reales de la entidad.</div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head"><div><h2>Registro de validaciones</h2><p>Últimas ejecuciones sobre el dataset sintético</p></div></div>
+              <div class="case-history-list">
+                <div v-for="entry in auditLog.slice(0, 5)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
+              </div>
+            </section>
+          </div>
+        </div>
+
         <section class="panel contrast-panel">
           <div class="panel-head"><div><h2>Casos parecidos, decisiones distintas</h2><p>El contexto ayuda a reducir alertas basadas solo en coincidencias.</p></div><span class="mono-tag">PRUEBA CONTRASTIVA</span></div>
           <div class="contrast-cases">
             <article class="contrast-case contrast-alert">
               <div class="contrast-top"><span class="contrast-icon"><ShieldAlert :size="17" /></span><span class="status-pill status-pending"><span></span>Revisar</span></div>
               <h3>Dispositivo compartido, alta recurrencia</h3>
-              <p>Tres solicitudes usan el mismo dispositivo en 22 horas y comparten un contacto no declarado.</p>
-              <div class="contrast-tags"><span>3 solicitudes</span><span>22 h</span><span>contacto no declarado</span></div>
+              <p>Tres clientes usan el mismo dispositivo en 22 horas y comparten un contacto no declarado.</p>
+              <div class="contrast-tags"><span>3 clientes</span><span>22 h</span><span>contacto no declarado</span></div>
               <button class="contrast-open" @click="openCaseById('R-2841')">Ver el caso y su red <ArrowRight :size="14" /></button>
             </article>
             <div class="contrast-divider"><span>VS</span></div>
             <article class="contrast-case contrast-legitimate">
               <div class="contrast-top"><span class="contrast-icon contrast-icon-green"><UsersRound :size="17" /></span><span class="status-pill status-relevant"><span></span>Vínculo contextualizado</span></div>
               <h3>Dirección compartida, vínculo declarado</h3>
-              <p>Dos solicitudes comparten domicilio, declaran parentesco y usan dispositivos distintos.</p>
+              <p>Dos clientes comparten domicilio, declaran parentesco y usan dispositivos distintos.</p>
               <div class="contrast-tags"><span>Vínculo declarado</span><span>Dispositivos distintos</span><span>30 h de separación</span></div>
               <button class="contrast-open" @click="openCaseById('R-2836')">Ver el caso y su red <ArrowRight :size="14" /></button>
             </article>
           </div>
         </section>
-
-        <div class="validation-grid">
-          <section class="panel">
-            <div class="panel-head"><div><h2>Lectura de escenarios</h2><p>Clasificación en esta demostración</p></div></div>
-            <div class="confusion-rows">
-              <div class="confusion-row confusion-header"><span>Resultado</span><span>Casos</span><span>Lectura</span></div>
-              <div class="confusion-row"><span><i class="matrix-dot matrix-tp"></i>Señal relevante identificada</span><strong>{{ demoValidationCounts.truePositive }}</strong><small>Positivo correctamente priorizado</small></div>
-              <div class="confusion-row"><span><i class="matrix-dot matrix-tn"></i>Vínculo legítimo contextualizado</span><strong>{{ demoValidationCounts.trueNegative }}</strong><small>Sin escalamiento automático</small></div>
-              <div class="confusion-row"><span><i class="matrix-dot matrix-fp"></i>Casos por revisar</span><strong>{{ demoValidationCounts.falsePositive + demoValidationCounts.falseNegative }}</strong><small>Falsas alertas y señales omitidas</small></div>
-            </div>
-          </section>
-          <section class="panel">
-            <div class="panel-head"><div><h2>Cómo interpretar estas métricas</h2><p>Alcance de la validación</p></div><CircleHelp :size="16" class="muted-icon" /></div>
-            <div class="note-list">
-              <div><Check :size="14" /><span>Resultados calculados sobre escenarios etiquetados para la demo.</span></div>
-              <div><Check :size="14" /><span>Los umbrales son parámetros ilustrativos, no criterios institucionales.</span></div>
-              <div><AlertTriangle :size="14" /><span>No representan desempeño con datos reales de Caja Trujillo.</span></div>
-            </div>
-            <button class="text-button note-link" @click="navigate('settings')">Revisar parámetros <ArrowRight :size="14" /></button>
-          </section>
-        </div>
         <p class="page-footnote"><Shield :size="13" /> Muestra pequeña de datos sintéticos. No usar estas métricas para decisiones operativas.</p>
       </section>
 
       <section v-else-if="currentView === 'settings'" class="view">
         <div class="view-head">
           <div>
-            <div class="eyebrow"><span class="eyebrow-dot"></span> GOBIERNO Y TRAZABILIDAD</div>
+            <div class="eyebrow"><span class="eyebrow-dot"></span> GOBIERNO, AGENTES Y PARÁMETROS</div>
             <h1>Configuración</h1>
-            <p>Ajusta parámetros demostrativos con cambios versionados y justificados.</p>
+            <p>Panel de control del sistema: criterios de priorización, reglas de detección, agentes de IA, permisos y auditoría.</p>
           </div>
           <span class="version-badge"><GitBranch :size="14" /> Versión activa <strong>v{{ configVersion }}</strong></span>
         </div>
 
-        <div class="settings-grid">
+        <div class="settings-sections" role="tablist" aria-label="Secciones de configuración">
+          <button v-for="section in ([
+            { id: 'criterios', label: 'Criterios y umbrales' },
+            { id: 'reglas', label: 'Reglas de detección' },
+            { id: 'agentes', label: 'Agentes IA' },
+            { id: 'gobernanza', label: 'Gobernanza y auditoría' },
+          ] as { id: SettingsSection; label: string }[])" :key="section.id" class="settings-pill" :class="{ 'settings-pill-active': settingsSection === section.id }" role="tab" :aria-selected="settingsSection === section.id" @click="settingsSection = section.id">
+            {{ section.label }}
+          </button>
+        </div>
+
+        <div v-if="settingsSection === 'criterios'" class="settings-grid">
           <div class="settings-main">
             <section class="panel">
               <div class="panel-head settings-head"><div><h2>Ponderación del puntaje</h2><p>La suma de pesos debe ser exactamente 100 %.</p></div><span class="weight-total" :class="{ 'weight-invalid': totalWeight !== 100 }">{{ totalWeight }}<small>%</small></span></div>
@@ -1058,14 +1531,9 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             </section>
 
             <section class="panel">
-              <div class="panel-head settings-head"><div><h2>Reglas y umbrales</h2><p>Parámetros locales para priorizar investigaciones.</p></div><Shield :size="17" class="muted-icon" /></div>
-              <div class="rule-setting">
-                <span class="rule-icon"><AlertTriangle :size="16" /></span>
-                <span class="rule-copy"><strong>Contacto compartido no declarado</strong><small>Activa una señal cuando 3 o más entidades comparten un contacto.</small><span class="mono-tag">REGLA R-04 · VERSIÓN 1.3</span></span>
-                <button class="toggle-control" :class="{ 'toggle-on': ruleEnabled }" role="switch" :aria-checked="ruleEnabled" aria-label="Activar regla de contacto compartido" @click="ruleEnabled = !ruleEnabled"><span></span></button>
-              </div>
+              <div class="panel-head settings-head"><div><h2>Umbral de prioridad alta</h2><p>Casos por encima de este puntaje se destacan para revisión.</p></div></div>
               <div class="threshold-setting">
-                <div><strong>Umbral de prioridad alta</strong><small>Casos por encima de este puntaje se destacan para revisión.</small></div>
+                <div><strong>Umbral vigente</strong><small>Requiere versión, justificación y aprobación para cambiar.</small></div>
                 <label class="threshold-input"><input v-model.number="riskThreshold" type="number" min="40" max="95" aria-label="Umbral de prioridad alta" /><span>/ 100</span></label>
               </div>
               <div class="threshold-scale"><span>40</span><input v-model.number="riskThreshold" type="range" min="40" max="95" aria-label="Ajustar umbral de prioridad alta" /><span>95</span></div>
@@ -1091,12 +1559,12 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             <section class="panel config-context">
               <div class="config-stamp"><Settings2 :size="17" /></div>
               <h2>Antes de activar cambios</h2>
-              <p>Los parámetros solo se guardan tras confirmar una justificación. En este prototipo, la aprobación y el historial se simulan localmente.</p>
+              <p>Los criterios de puntaje solo se guardan tras confirmar una justificación. Las reglas y agentes se controlan de forma operativa y quedan auditados.</p>
               <div class="context-list"><span><Check :size="13" /> Valores versionados</span><span><Check :size="13" /> Auditoría local</span><span><Check :size="13" /> Comparación de escenarios</span></div>
               <button class="button button-tertiary" @click="navigate('validation')"><Activity :size="14" /> Ver validación sintética</button>
             </section>
             <section class="panel">
-              <div class="panel-head"><div><h2>Historial de cambios</h2><p>Actividad reciente</p></div></div>
+              <div class="panel-head"><div><h2>Historial de versiones</h2><p>Cambios guardados</p></div></div>
               <div class="version-rows">
                 <div class="version-row"><span class="version-dot"></span><span><strong>v{{ configVersion }} · configuración actual</strong><small>{{ configurationChanged ? 'Cambios sin guardar' : 'Activa · demostración' }}</small></span></div>
                 <div v-for="entry in auditLog.filter((item) => item.type === 'config').slice(0, 3)" :key="entry.id" class="version-row">
@@ -1110,17 +1578,71 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             </div>
           </aside>
         </div>
+
+        <div v-else-if="settingsSection === 'reglas'" class="panel rules-panel-table">
+          <div class="panel-head"><div><h2>Reglas de detección</h2><p>Definidas por especialistas; su activación es un control operativo auditado</p></div><span class="mono-tag">MOTOR v1.3</span></div>
+          <div class="rules-rows">
+            <div v-for="rule in detectionRules" :key="rule.id" class="rule-row">
+              <span class="rule-id">{{ rule.id }}</span>
+              <span class="rule-body">
+                <strong>{{ rule.name }}</strong>
+                <small>{{ rule.detail }}</small>
+                <span class="rule-meta"><span class="mono-tag">VERSIÓN {{ rule.version }}</span><span class="risk-pill" :class="riskClass(rule.severity)">{{ rule.severity }}</span></span>
+              </span>
+              <button class="toggle-control" :class="{ 'toggle-on': ruleState(rule.id) }" role="switch" :aria-checked="ruleState(rule.id)" :aria-label="`Activar regla ${rule.id}`" @click="toggleRule(rule.id, !ruleState(rule.id))"><span></span></button>
+            </div>
+          </div>
+          <div class="calibration-note"><Shield :size="13" /> Las reglas no bloquean clientes ni aprueban solicitudes: solo generan señales para investigación.</div>
+        </div>
+
+        <div v-else-if="settingsSection === 'agentes'" class="agents-grid">
+          <section v-for="agent in agentCatalog" :key="agent.id" class="panel agent-card">
+            <div class="agent-card-head">
+              <span class="agent-icon"><component :is="agent.icon" :size="17" /></span>
+              <div><h2>{{ agent.name }}</h2><span class="mono-tag">SOLO LECTURA · SIN ACCIONES IRREVERSIBLES</span></div>
+              <button class="toggle-control" :class="{ 'toggle-on': agentStates[agent.id] }" role="switch" :aria-checked="agentStates[agent.id]" :aria-label="`Activar ${agent.name}`" @click="toggleAgent(agent.id, !agentStates[agent.id])"><span></span></button>
+            </div>
+            <p>{{ agent.description }}</p>
+            <div class="agent-tools"><span>HERRAMIENTAS</span><small>{{ agent.tools }}</small></div>
+          </section>
+          <div class="calibration-note agents-note"><Shield :size="13" /> Los agentes no modifican datos fuente, no cambian reglas, no fusionan entidades y no generan conclusiones sin evidencia.</div>
+        </div>
+
+        <div v-else-if="settingsSection === 'gobernanza'" class="governance-grid">
+          <section class="panel">
+            <div class="panel-head"><div><h2>Roles y permisos</h2><p>Acceso basado en roles con privilegios mínimos</p></div><Shield :size="16" class="muted-icon" /></div>
+            <div class="roles-rows">
+              <div v-for="role in governanceRoles" :key="role.role" class="role-row">
+                <strong>{{ role.role }}</strong>
+                <div class="role-permissions"><span v-for="permission in role.permissions" :key="permission"><Check :size="12" /> {{ permission }}</span></div>
+                <small class="mono-tag">{{ role.session }}</small>
+              </div>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head"><div><h2>Registro de auditoría</h2><p>Todas las acciones de la demostración</p></div><button class="button button-secondary button-compact" @click="downloadAudit"><Download :size="14" /> Exportar</button></div>
+            <div class="case-history-list audit-full">
+              <div v-for="entry in auditLog.slice(0, 12)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
+            </div>
+          </section>
+
+          <div class="local-data-actions governance-note">
+            <span><Database :size="14" /> Datos sintéticos · sin información real de clientes.</span>
+            <button class="text-button" @click="resetDemoData">Restaurar datos de demostración</button>
+          </div>
+        </div>
       </section>
     </main>
 
     <nav class="mobile-tabs" aria-label="Navegación móvil">
       <button
-        v-for="item in navItems.filter((entry) => entry.id !== 'settings').slice(0, 4)"
+        v-for="item in navItems.filter((entry) => entry.id !== 'settings').slice(0, 5)"
         :key="item.id"
         :class="{ 'mobile-tab-active': currentView === item.id || (currentView === 'case' && item.id === 'cases') }"
         @click="navigate(item.id)"
       >
-        <component :is="item.icon" :size="20" :stroke-width="1.9" /><span>{{ item.label }}</span>
+        <component :is="item.icon" :size="19" :stroke-width="1.9" /><span>{{ item.short }}</span>
       </button>
     </nav>
 

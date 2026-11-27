@@ -54,7 +54,7 @@ export interface CaseTimelineEvent { at: string; label: string }
 
 export interface AlertCase {
   id: string
-  personId: string
+  clientIds: string[]
   product: string
   score: number
   risk: RiskLevel
@@ -432,7 +432,7 @@ export const relations: Relation[] = [
 export const seedCases: AlertCase[] = [
   {
     id: 'R-2841',
-    personId: 'p-maria',
+    clientIds: ['p-maria', 'p-elena', 'p-carlos'],
     product: 'Capital de trabajo',
     score: 91,
     risk: 'Alta',
@@ -483,7 +483,7 @@ export const seedCases: AlertCase[] = [
   },
   {
     id: 'R-2831',
-    personId: 'p-jorge',
+    clientIds: ['p-jorge', 'p-ana', 'p-raul'],
     product: 'Crédito negocio',
     score: 86,
     risk: 'Alta',
@@ -534,7 +534,7 @@ export const seedCases: AlertCase[] = [
   },
   {
     id: 'R-2839',
-    personId: 'p-luis',
+    clientIds: ['p-luis', 'p-oscar'],
     product: 'Crédito negocio',
     score: 73,
     risk: 'Media',
@@ -572,7 +572,7 @@ export const seedCases: AlertCase[] = [
   },
   {
     id: 'R-2836',
-    personId: 'p-rosa',
+    clientIds: ['p-rosa', 'p-vicente'],
     product: 'Crédito grupal',
     score: 28,
     risk: 'Baja',
@@ -610,7 +610,7 @@ export const seedCases: AlertCase[] = [
   },
   {
     id: 'R-2827',
-    personId: 'p-carmen',
+    clientIds: ['p-carmen'],
     product: 'Crédito grupal',
     score: 34,
     risk: 'Baja',
@@ -647,7 +647,7 @@ export const seedCases: AlertCase[] = [
   },
   {
     id: 'R-2822',
-    personId: 'p-pedro',
+    clientIds: ['p-pedro', 'p-teresa', 'p-tero'],
     product: 'Capital de trabajo',
     score: 79,
     risk: 'Media',
@@ -726,4 +726,132 @@ export function formatDateTime(iso: string): string {
 
 export function createDemoCases(): AlertCase[] {
   return structuredClone(seedCases)
+}
+
+// ---------- Simulación en vivo del pipeline de agentes ----------
+
+export type SimStepKind =
+  | 'ingesta' | 'explorador' | 'analista' | 'verificador' | 'reglas'
+  | 'alerta' | 'investigador' | 'auditor' | 'sistema'
+
+export interface SimStep {
+  kind: SimStepKind
+  at: string
+  text: string
+  entityIds?: string[]
+  relationIds?: string[]
+}
+
+export const simulationCaseId = 'R-2844'
+
+export const simulationEntities: Entity[] = [
+  ent('p-sofia', 'persona', 'Sofía Q. Ríos', 1050, 940, [
+    ['Documento', 'DNI 49••••02'], ['Distrito', 'Trujillo'], ['Ocupación', 'Comerciante'],
+  ], [
+    ['2026-11-27T19:30', 'Solicitud S-2844 registrada', 'Lote nocturno · Capital de trabajo S/ 10 000'],
+  ]),
+  ent('s-2844', 'solicitud', 'S-2844', 980, 1000, [
+    ['Producto', 'Capital de trabajo'], ['Monto', 'S/ 10 000'], ['Estado', 'En evaluación'], ['Registrada', '27 nov 2026 · 19:30'],
+  ], [
+    ['2026-11-27T19:30', 'Solicitud creada'],
+  ]),
+  ent('p-mario', 'persona', 'Mario T. Ledesma', 1100, 1030, [
+    ['Documento', 'DNI 47••••66'], ['Distrito', 'Trujillo'], ['Ocupación', 'Vendedor'],
+  ], [
+    ['2026-11-27T19:31', 'Solicitud S-2845 registrada'],
+  ]),
+  ent('s-2845', 'solicitud', 'S-2845', 1020, 1080, [
+    ['Producto', 'Capital de trabajo'], ['Monto', 'S/ 9 800'], ['Estado', 'En evaluación'], ['Registrada', '27 nov 2026 · 19:31'],
+  ], [
+    ['2026-11-27T19:31', 'Solicitud creada'],
+  ]),
+  ent('p-daniela', 'persona', 'Daniela F. Castro', 1300, 950, [
+    ['Documento', 'DNI 48••••27'], ['Distrito', 'Trujillo'], ['Ocupación', 'Comerciante'],
+  ], [
+    ['2026-11-27T19:33', 'Solicitud S-2846 registrada'],
+  ]),
+  ent('s-2846', 'solicitud', 'S-2846', 1360, 1020, [
+    ['Producto', 'Capital de trabajo'], ['Monto', 'S/ 10 100'], ['Estado', 'En evaluación'], ['Registrada', '27 nov 2026 · 19:33'],
+  ], [
+    ['2026-11-27T19:33', 'Solicitud creada'],
+  ]),
+  ent('d-9x4', 'dispositivo', 'DEV-9X4', 1160, 930, [
+    ['Tipo', 'Smartphone Android'], ['Primer registro', '25 nov 2026'],
+  ], [
+    ['2026-11-27T19:30', 'Sesión · S-2844'],
+    ['2026-11-27T19:36', 'Sesión · S-2845'],
+    ['2026-11-27T19:44', 'Sesión · S-2846'],
+  ]),
+  ent('t-955112', 'telefono', '955 •• 112', 1230, 1010, [
+    ['Operador', 'sintético'], ['Visto por primera vez', '27 nov 2026'],
+  ], [
+    ['2026-11-27T19:40', 'Registrado en S-2846 sin ser declarado en S-2845'],
+  ]),
+]
+
+export const simulationRelations: Relation[] = [
+  rel('rel-s1', 'p-sofia', 's-2844', 'solicita', 99, 'Solicitud registrada en el lote nocturno.', '2026-11-27T19:30'),
+  rel('rel-s2', 'p-mario', 's-2845', 'solicita', 99, 'Solicitud registrada en el lote nocturno.', '2026-11-27T19:31'),
+  rel('rel-s3', 'p-daniela', 's-2846', 'solicita', 99, 'Solicitud registrada en el lote nocturno.', '2026-11-27T19:33'),
+  rel('rel-s4', 'p-sofia', 'd-9x4', 'usó dispositivo', 96, 'Sesión de origen de S-2844.', '2026-11-27T19:30'),
+  rel('rel-s5', 'p-mario', 'd-9x4', 'usó dispositivo', 96, 'Sesión 19:36 desde el mismo dispositivo.', '2026-11-27T19:36'),
+  rel('rel-s6', 'p-daniela', 'd-9x4', 'usó dispositivo', 94, 'Tercera sesión desde el mismo dispositivo en 14 horas.', '2026-11-27T19:44'),
+  rel('rel-s7', 'p-daniela', 't-955112', 'contacto', 85, 'Número no declarado en la solicitud S-2846.', '2026-11-27T19:40'),
+]
+
+export const simulationSteps: SimStep[] = [
+  { kind: 'ingesta', at: '19:30', text: 'Lote nocturno: ingresan tres solicitudes de capital de trabajo (S-2844, S-2845 y S-2846). Los datos se normalizan y se registra su procedencia.', entityIds: ['p-sofia', 's-2844', 'p-mario', 's-2845', 'p-daniela', 's-2846'], relationIds: ['rel-s1', 'rel-s2', 'rel-s3'] },
+  { kind: 'explorador', at: '19:38', text: 'El agente explorador consulta la red alrededor de las nuevas solicitudes y localiza sesiones originadas desde un mismo dispositivo.', entityIds: ['d-9x4'], relationIds: ['rel-s4', 'rel-s5'] },
+  { kind: 'analista', at: '19:41', text: 'El agente analista detecta un indicador de riesgo: una tercera solicitud también se originó desde DEV-9X4 dentro de una ventana de 14 horas.', entityIds: [], relationIds: ['rel-s6'] },
+  { kind: 'ingesta', at: '19:40', text: 'Llega un registro de contacto adicional asociado a una de las solicitantes del lote.', entityIds: ['t-955112'], relationIds: ['rel-s7'] },
+  { kind: 'verificador', at: '19:46', text: 'El agente verificador comprueba las fuentes: sesiones confirmadas con confianza 96 % y 94 %; el contacto no aparece declarado (85 %). No se encontró información contradictoria.' },
+  { kind: 'reglas', at: '19:48', text: 'El motor evalúa la regla R-04 (contacto compartido no declarado) y la regla R-05 (secuencia temporal). Ambas condiciones se cumplen sobre parámetros v1.3.' },
+  { kind: 'analista', at: '19:50', text: 'Indicadores consolidados: recurrencia de dispositivo 3/14 h y montos similares en el lote. Prioridad estimada de investigación: 88/100.' },
+  { kind: 'alerta', at: '19:52', text: 'ALERTA AL-910 generada (Alta): dispositivo y contacto compartidos entre tres solicitantes sin vínculo declarado. Se crea el caso R-2844.' },
+  { kind: 'investigador', at: '19:55', text: 'El agente investigador organiza el expediente preliminar con las evidencias EV-101 y EV-102 y propone preguntas de revisión para el especialista.' },
+  { kind: 'auditor', at: '19:57', text: 'El agente auditor verifica la trazabilidad del flujo: permisos de agentes respetados, parámetros vigentes y registro de acciones completo.' },
+  { kind: 'sistema', at: '20:00', text: 'El caso R-2844 queda disponible para el supervisor con sus alertas, evidencia y grafo. La decisión final es humana.' },
+]
+
+export function buildSimulationCase(): AlertCase {
+  return {
+    id: simulationCaseId,
+    clientIds: ['p-sofia', 'p-mario', 'p-daniela'],
+    product: 'Capital de trabajo',
+    score: 88,
+    risk: 'Alta',
+    status: 'Pendiente',
+    pattern: 'Dispositivo compartido (en vivo)',
+    summary: 'Detectado en vivo por los agentes: tres solicitudes comparten el dispositivo DEV-9X4 y una de ellas un contacto no declarado.',
+    entityIds: simulationEntities.map((entity) => entity.id),
+    relationIds: simulationRelations.map((relation) => relation.id),
+    evidence: [
+      {
+        id: 'EV-101', kind: 'network', title: 'Dispositivo recurrente en el lote nuevo',
+        detail: 'DEV-9X4 aparece en las sesiones de S-2844, S-2845 y S-2846 dentro de una ventana de 14 horas.',
+        source: 'Registro de sesiones · lote 19:30', confidence: 96, at: '2026-11-27T19:52',
+        relationIds: ['rel-s4', 'rel-s5', 'rel-s6'],
+      },
+      {
+        id: 'EV-102', kind: 'rule', title: 'Reglas R-04 y R-05 activadas',
+        detail: 'Contacto 955 •• 112 registrado sin ser declarado y secuencia de solicitudes del mismo producto en menos de 14 horas.',
+        source: 'Motor de reglas · v1.3', confidence: 100, at: '2026-11-27T19:52',
+        relationIds: ['rel-s7'],
+      },
+    ],
+    alerts: [
+      {
+        id: 'AL-910', title: 'Dispositivo y contacto compartidos en el lote nuevo', severity: 'Alta', detectedAt: '2026-11-27T19:52',
+        trigger: 'Tres solicitantes sin vínculo declarado compartieron DEV-9X4 en 14 horas; una de ellas registró un contacto no declarado.',
+        relationIds: ['rel-s4', 'rel-s5', 'rel-s6', 'rel-s7'], evidenceIds: ['EV-101', 'EV-102'],
+      },
+    ],
+    timeline: [
+      { at: '2026-11-27T19:30', label: 'Lote nocturno: S-2844, S-2845 y S-2846 registradas' },
+      { at: '2026-11-27T19:41', label: 'Agente analista vincula el dispositivo a las tres solicitudes' },
+      { at: '2026-11-27T19:46', label: 'Agente verificador confirma fuentes y confianza' },
+      { at: '2026-11-27T19:52', label: 'Alerta AL-910 generada; se crea el caso R-2844' },
+      { at: '2026-11-27T19:55', label: 'Agente investigador prepara el expediente preliminar' },
+    ],
+  }
 }

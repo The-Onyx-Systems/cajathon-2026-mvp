@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Maximize2, Minus, Plus } from '@lucide/vue'
+import { AlertTriangle, Maximize2, Minus, Plus } from '@lucide/vue'
 import { entityIcons } from '../icons'
-import type { EntityType } from '../data'
+import type { EntityType, RiskLevel } from '../data'
 
 export interface CanvasEntity {
   id: string
@@ -19,6 +19,13 @@ export interface CanvasRelation {
   type: string
   direction: 'saliente' | 'bidireccional'
   confidence: number
+}
+
+export interface CanvasCluster {
+  id: string
+  label: string
+  entityIds: string[]
+  tone: 'alta' | 'media' | 'baja' | 'neutral'
 }
 
 interface DragState {
@@ -38,11 +45,19 @@ const props = withDefaults(defineProps<{
   selectedRelationId?: string | null
   highlightEntityIds?: string[] | null
   highlightRelationIds?: string[] | null
+  clientIds?: string[] | null
+  clusters?: CanvasCluster[] | null
+  entitySeverities?: Record<string, RiskLevel> | null
+  relationSeverities?: Record<string, RiskLevel> | null
 }>(), {
   selectedEntityId: null,
   selectedRelationId: null,
   highlightEntityIds: null,
   highlightRelationIds: null,
+  clientIds: null,
+  clusters: null,
+  entitySeverities: null,
+  relationSeverities: null,
 })
 
 const emit = defineEmits<{
@@ -57,6 +72,14 @@ let drag: DragState | null = null
 
 const highlightEntitySet = computed(() => (props.highlightEntityIds ? new Set(props.highlightEntityIds) : null))
 const highlightRelationSet = computed(() => (props.highlightRelationIds ? new Set(props.highlightRelationIds) : null))
+const clientSet = computed(() => (props.clientIds ? new Set(props.clientIds) : null))
+const clusterOfEntity = computed(() => {
+  const map: Record<string, string> = {}
+  props.clusters?.forEach((cluster) => cluster.entityIds.forEach((id) => {
+    if (!map[id]) map[id] = cluster.id
+  }))
+  return map
+})
 
 function posOf(id: string) {
   return positions[id] ?? { x: 0, y: 0 }
@@ -111,6 +134,12 @@ function zoomAt(clientX: number, clientY: number, factor: number) {
   view.k = nextScale
 }
 
+function zoomStep(factor: number) {
+  const box = svgEl.value?.getBoundingClientRect()
+  if (!box) return
+  zoomAt(box.left + box.width / 2, box.top + box.height / 2, factor)
+}
+
 function onWheel(event: WheelEvent) {
   event.preventDefault()
   zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0016))
@@ -161,10 +190,34 @@ function onPointerUp() {
   drag = null
 }
 
-function zoomStep(factor: number) {
-  const box = svgEl.value?.getBoundingClientRect()
-  if (!box) return
-  zoomAt(box.left + box.width / 2, box.top + box.height / 2, factor)
+const clusterGeometries = computed(() => (props.clusters ?? []).map((cluster) => {
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  cluster.entityIds.forEach((id) => {
+    if (!positions[id]) return
+    minX = Math.min(minX, positions[id].x)
+    minY = Math.min(minY, positions[id].y)
+    maxX = Math.max(maxX, positions[id].x)
+    maxY = Math.max(maxY, positions[id].y)
+  })
+  if (minX === Number.POSITIVE_INFINITY) return null
+  const padding = 42
+  return {
+    cluster,
+    x: minX - padding,
+    y: minY - padding,
+    width: Math.max(120, maxX - minX + padding * 2),
+    height: Math.max(90, maxY - minY + padding * 2),
+  }
+}).filter((item): item is NonNullable<typeof item> => item !== null))
+
+function crossesClusters(fromId: string, toId: string) {
+  if (!props.clusters?.length) return false
+  const fromCluster = clusterOfEntity.value[fromId]
+  const toCluster = clusterOfEntity.value[toId]
+  return Boolean(fromCluster && toCluster && fromCluster !== toCluster)
 }
 
 const edgeGeometries = computed(() => props.relations.map((relation) => {
@@ -184,6 +237,7 @@ const edgeGeometries = computed(() => props.relations.map((relation) => {
     y2: to.y - unitY * gap,
     labelX: (from.x + to.x) / 2,
     labelY: (from.y + to.y) / 2,
+    cross: crossesClusters(relation.from, relation.to),
   }
 }))
 
@@ -234,22 +288,35 @@ defineExpose({ fitView })
         </marker>
       </defs>
       <g :transform="`translate(${view.x},${view.y}) scale(${view.k})`">
+        <g v-for="item in clusterGeometries" :key="item.cluster.id" class="gc-cluster" :data-tone="item.cluster.tone">
+          <rect :x="item.x" :y="item.y" :width="item.width" :height="item.height" rx="20" class="gc-cluster-box" />
+          <text :x="item.x + 14" :y="item.y + 18" class="gc-cluster-label">{{ item.cluster.label }}</text>
+        </g>
         <g v-for="edge in edgeGeometries" :key="edge.relation.id" :data-relation-id="edge.relation.id"
-          class="gc-edge-group" :class="{ 'gc-selected': edge.relation.id === selectedRelationId, 'gc-dim': isEdgeDimmed(edge.relation.id, edge.relation.from, edge.relation.to) }">
+          class="gc-edge-group" :class="{ 'gc-selected': edge.relation.id === selectedRelationId, 'gc-dim': isEdgeDimmed(edge.relation.id, edge.relation.from, edge.relation.to), 'gc-edge-crossgroup': edge.cross }">
           <path :d="`M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`" class="gc-edge-hit" />
           <path :d="`M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`" class="gc-edge" :class="edgeClass(edge.relation)"
             :marker-end="edge.relation.direction === 'saliente' ? 'url(#gc-arrow)' : 'url(#gc-arrow)'"
             :marker-start="edge.relation.direction === 'bidireccional' ? 'url(#gc-arrow)' : undefined" />
-          <text v-if="edge.relation.id === selectedRelationId" :x="edge.labelX" :y="edge.labelY" class="gc-edge-label" text-anchor="middle">{{ edge.relation.type }}</text>
+          <g v-if="relationSeverities?.[edge.relation.id]" class="gc-alert-badge" :data-sev="relationSeverities[edge.relation.id]" :transform="`translate(${edge.labelX},${edge.labelY})`">
+            <circle r="8.5" class="gc-badge-bg" />
+            <g transform="translate(-6,-6)"><AlertTriangle :size="12" :stroke-width="2.2" /></g>
+          </g>
+          <text v-if="edge.relation.id === selectedRelationId" :x="edge.labelX" :y="edge.labelY - 14" class="gc-edge-label" text-anchor="middle">{{ edge.relation.type }}</text>
         </g>
         <g v-for="node in entities" :key="node.id" :data-node-id="node.id" :data-type="node.type"
-          class="gc-node" :class="{ 'gc-selected': node.id === selectedEntityId, 'gc-dim': highlightEntitySet && !highlightEntitySet.has(node.id) }"
+          class="gc-node" :class="{ 'gc-selected': node.id === selectedEntityId, 'gc-dim': highlightEntitySet && !highlightEntitySet.has(node.id), 'gc-client': clientSet?.has(node.id) }"
           :transform="`translate(${posOf(node.id).x},${posOf(node.id).y})`">
           <rect x="-20" y="-20" width="40" height="40" rx="10" class="gc-box" />
           <g transform="translate(-11,-11)" class="gc-icon">
             <component :is="entityIcons[node.type]" :size="22" :stroke-width="1.9" />
           </g>
           <text y="37" class="gc-label" text-anchor="middle">{{ node.label }}</text>
+          <g v-if="entitySeverities?.[node.id]" class="gc-alert-badge" :data-sev="entitySeverities[node.id]" transform="translate(17,-17)">
+            <circle r="9" class="gc-badge-bg" />
+            <g transform="translate(-6.5,-6.5)"><AlertTriangle :size="13" :stroke-width="2.4" /></g>
+            <title>Alerta activa sobre esta entidad</title>
+          </g>
         </g>
       </g>
     </svg>
