@@ -2,25 +2,26 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, Check, CheckCheck, ChevronDown, ChevronLeft,
-  CircleAlert, CircleHelp, Clock3, Command, Compass, Cpu, Database, Download, Eye, FileCheck2, FileSearch,
+  CircleAlert, CircleHelp, Clock, Clock3, Command, Compass, Cpu, Database, Download, Eye, FileCheck2, FileSearch,
   Filter, FolderKanban, Fingerprint, GitBranch, LoaderCircle, Maximize2, Minimize2, MoreHorizontal, Network,
-  Pause, Play, Plus, RotateCcw, Search, Settings2, Shield, ShieldAlert, ShieldCheck, SlidersHorizontal,
+  Pause, Play, Plus, Radar, RotateCcw, Search, Settings2, Shield, ShieldAlert, ShieldCheck, SlidersHorizontal,
   Sparkles, Upload, UserRound, UsersRound, X, Zap,
 } from '@lucide/vue'
 import type { Component } from 'vue'
 import GraphCanvas, { type CanvasCluster } from './components/GraphCanvas.vue'
 import DetailPanel, { type EntityDetail, type PanelCaseChip, type RelationDetail } from './components/DetailPanel.vue'
+import AgentLog from './components/AgentLog.vue'
 import { entityIcons, entityTypeLabels } from './icons'
 import {
-  baselineScores, buildSimulationCase, createDemoCases, demoMetrics, demoValidationCounts, entities,
-  formatDate, formatDateTime, formatTime, generatedNamePool, initialWeights, relations, seedCases,
-  simulationCaseId, simulationEntities, simulationRelations, simulationSteps,
-  type AlertCase, type CaseStatus, type Entity, type Evidence, type Relation, type RiskLevel,
-  type SimStepKind,
+  baselineScores, buildSimulationCase, createDemoCases, entities, formatDate, formatDateTime, formatTime,
+  generatedNamePool, initialWeights, relations, seedCases, simulationCaseId, simulationEntities,
+  simulationRelations, simulationSteps,
+  type AlertCase, type CaseStatus, type EngineLogEntry, type Entity, type Evidence, type Relation,
+  type RiskLevel, type SimStepKind,
 } from './data'
 
-type ViewName = 'global' | 'cases' | 'case' | 'alerts' | 'live' | 'validation' | 'settings'
-type SettingsSection = 'criterios' | 'reglas' | 'agentes' | 'gobernanza'
+type ViewName = 'global' | 'cases' | 'case' | 'alerts' | 'live' | 'detection'
+type DetectionSection = 'criterios' | 'agentes'
 type WeightKey = keyof typeof initialWeights
 
 interface AuditEntry {
@@ -30,20 +31,12 @@ interface AuditEntry {
   type: 'decision' | 'system' | 'config'
 }
 
-interface EngineLogEntry {
-  id: number
-  kind: SimStepKind
-  at: string
-  text: string
-}
-
 const navItems: { id: Exclude<ViewName, 'case'>; label: string; short: string; icon: typeof FolderKanban }[] = [
   { id: 'global', label: 'Red global', short: 'Red', icon: Network },
   { id: 'cases', label: 'Casos', short: 'Casos', icon: FolderKanban },
   { id: 'alerts', label: 'Alertas', short: 'Alertas', icon: ShieldAlert },
   { id: 'live', label: 'En vivo', short: 'En vivo', icon: Zap },
-  { id: 'validation', label: 'Validación', short: 'Validación', icon: Activity },
-  { id: 'settings', label: 'Configuración', short: 'Ajustes', icon: SlidersHorizontal },
+  { id: 'detection', label: 'Detección', short: 'Detección', icon: Radar },
 ]
 
 const agentIcons: Record<SimStepKind, Component> = {
@@ -59,14 +52,14 @@ const agentIcons: Record<SimStepKind, Component> = {
 }
 
 const agentLabels: Record<SimStepKind, string> = {
-  ingesta: 'Ingesta y normalización',
-  explorador: 'Agente explorador',
-  analista: 'Agente analista',
-  verificador: 'Agente verificador',
+  ingesta: 'Ingesta',
+  explorador: 'Explorador',
+  analista: 'Analista',
+  verificador: 'Verificador',
   reglas: 'Motor de reglas',
   alerta: 'Motor de alertas',
-  investigador: 'Agente investigador',
-  auditor: 'Agente auditor',
+  investigador: 'Investigador',
+  auditor: 'Auditor',
   sistema: 'Plataforma',
 }
 
@@ -104,6 +97,7 @@ const seedCaseIds = new Set(seedCases.map((item) => item.id))
 // ---------- Estado base ----------
 const cases = ref<AlertCase[]>(createDemoCases())
 const currentView = ref<ViewName>('global')
+const detectionSection = ref<DetectionSection>('criterios')
 const selectedCaseId = ref('R-2841')
 const activeAlertId = ref('')
 const panelEntityId = ref('')
@@ -125,6 +119,12 @@ const visibleCaseCount = ref(24)
 const visibleAlertCount = ref(40)
 const globalExpanded = ref(false)
 const railCollapsed = ref<Record<string, boolean>>({ factores: true, historial: true, resumen: true })
+
+// Reloj visible de la aplicación
+const clockNow = ref(new Date())
+let clockTimer = 0
+const clockTime = computed(() => new Intl.DateTimeFormat('es-PE', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(clockNow.value))
+const clockDate = computed(() => new Intl.DateTimeFormat('es-PE', { weekday: 'short', day: '2-digit', month: 'short' }).format(clockNow.value).replace(/\./g, ''))
 
 // Red combinada: dataset base + entidades y relaciones incorporadas en tiempo real
 const liveEntities = ref<Entity[]>([])
@@ -297,7 +297,7 @@ const detail = computed<{ mode: 'entity'; data: EntityDetail } | { mode: 'relati
   return null
 })
 
-// ---------- Configuración ----------
+// ---------- Criterios, reglas y umbrales ----------
 const weights = ref({ ...initialWeights })
 const savedWeights = ref({ ...initialWeights })
 const riskThreshold = ref(80)
@@ -309,7 +309,6 @@ const agentStates = ref<Record<string, boolean>>({ explorador: true, analista: t
 const configVersion = ref(1)
 const configJustification = ref('')
 const supervisorApproval = ref(false)
-const settingsSection = ref<SettingsSection>('criterios')
 const importInput = ref<HTMLInputElement>()
 const showImport = ref(false)
 const importMessage = ref('')
@@ -325,6 +324,14 @@ const configurationChanged = computed(() =>
   || riskThreshold.value !== savedThreshold.value,
 )
 const thresholdValid = computed(() => riskThreshold.value >= 40 && riskThreshold.value <= 95)
+const thresholdDistribution = computed(() => {
+  const seedOnly = cases.value.filter((item) => seedCaseIds.has(item.id))
+  return {
+    alta: seedOnly.filter((item) => item.score >= riskThreshold.value).length,
+    media: seedOnly.filter((item) => item.score >= 45 && item.score < riskThreshold.value).length,
+    baja: seedOnly.filter((item) => item.score < 45).length,
+  }
+})
 const configurationPreview = computed(() => cases.value.filter((item) => seedCaseIds.has(item.id)).map((item) => {
   const score = calculateScore(item, weights.value, ruleEnabled.value)
   return { id: item.id, score, risk: (score >= riskThreshold.value ? 'Alta' : score >= 45 ? 'Media' : 'Baja') as RiskLevel }
@@ -347,27 +354,7 @@ let engineLogSeq = 0
 const generatedCaseCount = ref(0)
 const sharedContacts: { phoneId: string; ownerId: string; ownerLabel: string }[] = []
 const simulationCaseExists = computed(() => cases.value.some((item) => item.id === simulationCaseId))
-
-// ---------- Validación ----------
-const validationThreshold = ref(80)
-const baselineVersionMetrics = { precision: 0.78, recall: 0.72, f1: 0.75, falsePositiveRate: 0.18 }
-const calibration = computed(() => {
-  const threshold = validationThreshold.value
-  return {
-    alta: cases.value.filter((item) => item.score >= threshold).length,
-    media: cases.value.filter((item) => item.score >= 45 && item.score < threshold).length,
-    baja: cases.value.filter((item) => item.score < 45).length,
-  }
-})
-const alertHealth = computed(() => {
-  const total = cases.value.length || 1
-  return {
-    pendientes: awaitingReviewCases.value.length,
-    descartadas: cases.value.filter((item) => item.status === 'Descartada').length,
-    relevantes: cases.value.filter((item) => item.status === 'Relevante').length,
-    dismissalRate: Math.round((cases.value.filter((item) => item.status === 'Descartada').length / total) * 100),
-  }
-})
+const recentAgentActivity = computed(() => engineLog.value.slice(-8))
 
 // ---------- Utilidades ----------
 function caseClients(item: AlertCase): Entity[] {
@@ -517,7 +504,7 @@ function addAudit(text: string, type: AuditEntry['type'] = 'decision') {
   auditLog.value.unshift({
     id: crypto.randomUUID(),
     text,
-    time: new Intl.DateTimeFormat('es-PE', { hour: '2-digit', minute: '2-digit' }).format(new Date()),
+    time: new Intl.DateTimeFormat('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date()),
     type,
   })
 }
@@ -796,9 +783,9 @@ function globalSearchKey(event: KeyboardEvent) {
 }
 
 // ---------- Motor de actividad ----------
-function pushLog(kind: SimStepKind, at: string, text: string) {
-  engineLog.value.unshift({ id: engineLogSeq += 1, kind, at, text })
-  if (engineLog.value.length > 80) engineLog.value.length = 80
+function pushLog(kind: SimStepKind, at: string, action: string, result: string) {
+  engineLog.value.push({ id: (engineLogSeq += 1), kind, at, action, result })
+  if (engineLog.value.length > 40) engineLog.value.splice(0, engineLog.value.length - 40)
 }
 
 function addLiveEntity(entity: Entity) {
@@ -835,7 +822,7 @@ function runInitialStep() {
     const relation = simulationRelations.find((item) => item.id === id)
     if (relation) addLiveRelation(relation)
   })
-  pushLog(step.kind, step.at, step.text)
+  pushLog(step.kind, step.at, step.action, step.result)
   if (step.kind === 'alerta' && !simulationCaseExists.value) {
     cases.value.push(buildSimulationCase())
     addAudit(`${simulationCaseId}: alerta AL-910 registrada por el motor de detección`, 'system')
@@ -928,7 +915,7 @@ function createGeneratedCase(cycle: number, at: string, person: Entity, request:
     },
     {
       id: `EV-${240 + index}`, kind: 'behavior', title: 'Secuencia temporal cercana',
-      detail: `Solicitudes del mismo producto registradas en una ventana menor a 24 horas entre entidades conectadas.`,
+      detail: 'Solicitudes del mismo producto registradas en una ventana menor a 24 horas entre entidades conectadas.',
       source: 'Eventos de originación', confidence: 90, at,
       relationIds: [`rel-g-a-${cycle}`],
     },
@@ -948,7 +935,7 @@ function createGeneratedCase(cycle: number, at: string, person: Entity, request:
     alerts: [{
       id: alertId,
       title: 'Contacto compartido sin vínculo declarado',
-      severity: alertCase2Severity(score),
+      severity: score >= savedThreshold.value ? 'Alta' : 'Media',
       detectedAt: at,
       trigger: `El contacto asociado a ${sharedPhone.ownerLabel} fue registrado por ${person.label} sin declarar el vínculo.`,
       relationIds,
@@ -966,10 +953,6 @@ function createGeneratedCase(cycle: number, at: string, person: Entity, request:
   return alertCase
 }
 
-function alertCase2Severity(score: number): RiskLevel {
-  return score >= savedThreshold.value ? 'Alta' : 'Media'
-}
-
 function runContinuousBatch() {
   const cycle = engineCycle.value + 1
   engineCycle.value = cycle
@@ -980,11 +963,13 @@ function runContinuousBatch() {
   if (liveEntities.value.length >= ENGINE_ENTITY_CAP) {
     const kinds: SimStepKind[] = ['verificador', 'auditor', 'analista']
     const kind = kinds[cycle % kinds.length]
-    pushLog(kind, clockLabel, kind === 'verificador'
-      ? 'El agente verificador recorre la red y confirma la vigencia de las fuentes y niveles de confianza.'
-      : kind === 'auditor'
-        ? 'El agente auditor revisa permisos, parámetros vigentes y trazabilidad de las acciones registradas.'
-        : 'El agente analista recalcula los indicadores de recurrencia sobre las conexiones de la red.')
+    if (kind === 'verificador') {
+      pushLog('verificador', clockLabel, 'Barrido de fuentes', 'Fuentes y niveles de confianza de la red verificados y vigentes.')
+    } else if (kind === 'auditor') {
+      pushLog('auditor', clockLabel, 'Revisión de trazabilidad', 'Permisos, parámetros vigentes y acciones registradas verificados.')
+    } else {
+      pushLog('analista', clockLabel, 'Recálculo de indicadores', 'Indicadores de recurrencia actualizados sobre las conexiones de la red.')
+    }
     scheduleEngine((4200 + (cycle % 4) * 900) / engineSpeed.value)
     return
   }
@@ -1011,15 +996,15 @@ function runContinuousBatch() {
       confidence: 97, context: 'Número declarado en la solicitud.', since: at,
     })
     sharedContacts.push({ phoneId: phone.id, ownerId: person.id, ownerLabel: person.label })
-    pushLog('ingesta', clockLabel, `Nueva solicitud ${request.label} de ${person.label} registrada y normalizada; se incorporan sus datos de contacto.`)
-    pushLog('explorador', clockLabel, `El agente explorador consulta la red alrededor de ${request.label} y actualiza sus conexiones.`)
+    pushLog('ingesta', clockLabel, `Solicitud ${request.label} incorporada`, `${person.label} registrada con contacto propio; sin vínculos previos en la red.`)
+    pushLog('explorador', clockLabel, 'Exploración de la red', `Conexiones de ${request.label} consultadas y actualizadas.`)
   } else if (roll < 0.78) {
     addLiveRelation({
       id: `rel-g-c-${cycle}`, from: person.id, to: shared.phoneId, type: 'contacto', direction: 'saliente',
       confidence: 93, context: 'Contacto compartido con vínculo declarado y verificado.', since: at,
     })
-    pushLog('ingesta', clockLabel, `Nueva solicitud ${request.label} de ${person.label} registrada y normalizada.`)
-    pushLog('verificador', clockLabel, `El agente verificador confirma el contacto compartido con ${shared.ownerLabel}: el vínculo está declarado y es legítimo.`)
+    pushLog('ingesta', clockLabel, `Solicitud ${request.label} incorporada`, `${person.label} registrada; su contacto coincide con uno existente en la red.`)
+    pushLog('verificador', clockLabel, 'Verificación de contacto compartido', `Vínculo declarado confirmado con ${shared.ownerLabel}: legítimo, sin alerta.`)
   } else {
     addLiveRelation({
       id: `rel-g-c-${cycle}`, from: person.id, to: shared.phoneId, type: 'contacto', direction: 'saliente',
@@ -1029,10 +1014,10 @@ function runContinuousBatch() {
       id: `rel-g-b-${cycle}`, from: person.id, to: shared.phoneId, type: 'contacto', direction: 'saliente',
       confidence: 84, context: 'Contacto registrado sin vínculo declarado.', since: at,
     })
-    createGeneratedCase(cycle, at, person, request, shared, product)
-    pushLog('analista', clockLabel, `El agente analista detecta un contacto compartido sin vínculo declarado entre ${person.label} y ${shared.ownerLabel}.`)
-    pushLog('alerta', clockLabel, `Alerta registrada: la regla R-04 se cumple sobre las nuevas conexiones. El caso queda disponible para el supervisor.`)
-    pushLog('investigador', clockLabel, 'El agente investigador organiza la evidencia del caso y propone preguntas de revisión.')
+    const generated = createGeneratedCase(cycle, at, person, request, shared, product)
+    pushLog('analista', clockLabel, 'Análisis de indicadores', `Contacto compartido sin vínculo declarado entre ${person.label} y ${shared.ownerLabel}.`)
+    pushLog('alerta', clockLabel, `Alerta ${generated.alerts[0].id} generada`, `Regla R-04 cumplida; el caso ${generated.id} se crea con evidencia para revisión.`)
+    pushLog('investigador', clockLabel, 'Expediente preliminar preparado', `Evidencia del caso ${generated.id} organizada con preguntas de revisión para el supervisor.`)
   }
 
   scheduleEngine((3600 + (cycle % 5) * 700) / engineSpeed.value)
@@ -1082,21 +1067,13 @@ function completeSimulationReview() {
   showToast(`${simulationCaseId} asignado a revisión humana`)
 }
 
-function runValidation() {
-  addAudit('Validación re-ejecutada sobre la base de escenarios etiquetados', 'system')
-  showToast('Validación re-ejecutada')
-}
-
 watch(searchTerm, (value) => {
   if (value.trim()) currentView.value = 'cases'
 })
 
-watch(currentView, (view) => {
-  if (view === 'validation') validationThreshold.value = savedThreshold.value
-})
-
 onMounted(() => {
   window.addEventListener('keydown', globalSearchKey)
+  clockTimer = window.setInterval(() => (clockNow.value = new Date()), 1000)
   const saved = localStorage.getItem('trama-cases-v3')
   if (saved) {
     try {
@@ -1134,7 +1111,6 @@ onMounted(() => {
       savedWeights.value = { ...weights.value }
       riskThreshold.value = config.threshold
       savedThreshold.value = config.threshold
-      validationThreshold.value = config.threshold
       ruleEnabled.value = config.ruleEnabled
       r5Enabled.value = config.r5Enabled ?? true
       r6Enabled.value = config.r6Enabled ?? true
@@ -1149,6 +1125,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.clearTimeout(engineTimer)
+  window.clearInterval(clockTimer)
 })
 
 watch(cases, (value) => localStorage.setItem('trama-cases-v3', JSON.stringify(value.filter((item) => seedCaseIds.has(item.id)))), { deep: true })
@@ -1203,7 +1180,11 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             </button>
           </div>
         </div>
-        <button class="icon-button mobile-settings" aria-label="Configuración" @click="navigate('settings')"><Settings2 :size="17" /></button>
+        <div class="app-clock" aria-label="Hora actual">
+          <Clock :size="14" />
+          <span class="clock-time">{{ clockTime }}</span>
+          <small class="clock-date">{{ clockDate }}</small>
+        </div>
         <button class="button button-primary" @click="startNextReview"><Plus :size="15" /> Iniciar revisión</button>
       </div>
     </header>
@@ -1659,20 +1640,14 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
               <h2>Actividad de la red</h2>
               <span class="mono-tag">{{ engineLog.length }} eventos · {{ liveEntities.length }} entidades nuevas</span>
             </div>
-            <div class="live-log" aria-live="polite">
-              <div v-for="entry in engineLog" :key="entry.id" class="live-log-entry" :class="`live-${entry.kind}`">
-                <span class="live-log-icon"><component :is="agentIcons[entry.kind]" :size="13" /></span>
-                <span class="live-log-body">
-                  <strong>{{ agentLabels[entry.kind] }} <small>{{ entry.at }}</small></strong>
-                  <span>{{ entry.text }}</span>
-                </span>
-              </div>
-              <div v-if="!engineLog.length" class="live-empty">
-                <Zap :size="20" />
-                <strong>Iniciando pipeline</strong>
-                <span>Los agentes comienzan a incorporar datos y actualizar la red.</span>
-              </div>
-            </div>
+            <AgentLog
+              class="live-log"
+              :entries="engineLog"
+              :agent-icons="agentIcons"
+              :agent-labels="agentLabels"
+              :auto-scroll="true"
+              max-height="calc(100dvh - 428px)"
+            />
             <div class="live-controls">
               <button class="button button-secondary" @click="toggleEnginePause">
                 <Play v-if="enginePaused" :size="14" /><Pause v-else :size="14" />
@@ -1701,130 +1676,29 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
         <p class="page-footnote"><Shield :size="13" /> Los agentes no modifican datos fuente, no cambian reglas y no toman decisiones: organizan la evidencia para revisión humana.</p>
       </section>
 
-      <section v-else-if="currentView === 'validation'" class="view">
+      <section v-else-if="currentView === 'detection'" class="view">
         <div class="view-head">
           <div>
-            <div class="eyebrow"><span class="eyebrow-dot"></span> CALIDAD DEL MODELO</div>
-            <h1>Validación</h1>
-            <p>Métricas de precisión, calibración de umbrales, salud de alertas y comparación entre versiones de configuración.</p>
+            <div class="eyebrow"><span class="eyebrow-dot"></span> {{ detectionSection === 'criterios' ? 'DETECCIÓN · CRITERIOS, REGLAS Y UMBRALES' : 'AGENTES IA · AUTOMATIZACIÓN SUPERVISADA' }}</div>
+            <h1>{{ detectionSection === 'criterios' ? 'Detección de comportamientos' : 'Agentes de IA' }}</h1>
+            <p>{{ detectionSection === 'criterios'
+              ? 'Gestiona y visualiza los criterios, reglas y umbrales con los que la plataforma identifica relaciones y comportamientos sospechosos.'
+              : 'Responsabilidades, estados y actividades de los agentes que automatizan los procesos bajo supervisión humana.' }}</p>
           </div>
-          <button class="button button-secondary" @click="runValidation"><RotateCcw :size="14" /> Volver a ejecutar</button>
+          <span v-if="detectionSection === 'criterios'" class="version-badge"><GitBranch :size="14" /> Versión activa <strong>v{{ configVersion }}</strong></span>
+          <span v-else class="version-badge"><ShieldCheck :size="14" /> {{ Object.values(agentStates).filter(Boolean).length }} de {{ agentCatalog.length }} activos</span>
         </div>
 
-        <div class="metric-strip">
-          <div class="strip-item"><span>Precisión</span><strong>{{ Math.round(demoMetrics.precision * 100) }}<small>%</small></strong><small>alertas con señal relevante</small></div>
-          <div class="strip-item"><span>Recall</span><strong>{{ Math.round(demoMetrics.recall * 100) }}<small>%</small></strong><small>escenarios identificados</small></div>
-          <div class="strip-item"><span>F1</span><strong>{{ Math.round(demoMetrics.f1 * 100) }}<small>%</small></strong><small>balance del modelo</small></div>
-          <div class="strip-item"><span>Falsos positivos</span><strong>{{ Math.round(demoMetrics.falsePositiveRate * 100) }}<small>%</small></strong><small>coincidencias legítimas</small></div>
-        </div>
-
-        <div class="validation-columns">
-          <div class="validation-col">
-            <section class="panel">
-              <div class="panel-head"><div><h2>Calibración de umbrales</h2><p>Distribución de casos según el umbral de prioridad alta</p></div><span class="mono-tag">CALIBRACIÓN</span></div>
-              <div class="calibration">
-                <div class="calibration-scale">
-                  <span>40</span>
-                  <input v-model.number="validationThreshold" type="range" min="40" max="95" aria-label="Umbral de prioridad alta en validación" />
-                  <span>95</span>
-                </div>
-                <div class="calibration-rows">
-                  <div class="calibration-row"><span class="risk-pill risk-alta">Alta</span><span class="calibration-desc">score ≥ {{ validationThreshold }}</span><strong>{{ calibration.alta }} casos</strong></div>
-                  <div class="calibration-row"><span class="risk-pill risk-media">Media</span><span class="calibration-desc">45 a {{ validationThreshold - 1 }}</span><strong>{{ calibration.media }} casos</strong></div>
-                  <div class="calibration-row"><span class="risk-pill risk-baja">Baja</span><span class="calibration-desc">score &lt; 45</span><strong>{{ calibration.baja }} casos</strong></div>
-                </div>
-                <div class="calibration-note"><CircleHelp :size="13" /> Ajuste exploratorio: aplica el umbral en Configuración con justificación y aprobación para activar una nueva versión.</div>
-                <button class="text-button" @click="navigate('settings')">Ir a Configuración <ArrowRight :size="13" /></button>
-              </div>
-            </section>
-
-            <section class="panel">
-              <div class="panel-head"><div><h2>Salud de alertas</h2><p>Estado operativo de la cola de detección</p></div><ShieldAlert :size="16" class="muted-icon" /></div>
-              <div class="health-rows">
-                <div class="health-row"><span>Pendientes de revisión</span><strong>{{ alertHealth.pendientes }}</strong></div>
-                <div class="health-row"><span>Confirmadas relevantes</span><strong>{{ alertHealth.relevantes }}</strong></div>
-                <div class="health-row"><span>Descartadas tras revisión</span><strong>{{ alertHealth.descartadas }}</strong></div>
-                <div class="health-row"><span>Tasa de descarte</span><strong>{{ alertHealth.dismissalRate }}%</strong></div>
-              </div>
-              <div class="calibration-note"><Shield :size="13" /> La revisión humana confirma o descarta cada alerta; ninguna decisión es automática.</div>
-            </section>
-
-            <section class="panel">
-              <div class="panel-head"><div><h2>Matriz de escenarios</h2><p>Clasificación de la base etiquetada</p></div></div>
-              <div class="confusion-rows">
-                <div class="confusion-row confusion-header"><span>Resultado</span><span>Casos</span><span>Lectura</span></div>
-                <div class="confusion-row"><span><i class="matrix-dot matrix-tp"></i>Señal relevante identificada</span><strong>{{ demoValidationCounts.truePositive }}</strong><small>Positivo correctamente priorizado</small></div>
-                <div class="confusion-row"><span><i class="matrix-dot matrix-tn"></i>Vínculo legítimo contextualizado</span><strong>{{ demoValidationCounts.trueNegative }}</strong><small>Sin escalamiento automático</small></div>
-                <div class="confusion-row"><span><i class="matrix-dot matrix-fp"></i>Casos por revisar</span><strong>{{ demoValidationCounts.falsePositive + demoValidationCounts.falseNegative }}</strong><small>Falsas alertas y señales omitidas</small></div>
-              </div>
-            </section>
-          </div>
-
-          <div class="validation-col">
-            <section class="panel">
-              <div class="panel-head"><div><h2>Comparación entre versiones</h2><p>Línea base frente a la versión vigente v{{ configVersion }}</p></div><Activity :size="16" class="muted-icon" /></div>
-              <div class="comparison-rows">
-                <div class="comparison-row comparison-header"><span>Métrica</span><span>Base</span><span>v{{ configVersion }}</span><span>Tendencia</span></div>
-                <div class="comparison-row"><span>Precisión</span><strong>{{ Math.round(baselineVersionMetrics.precision * 100) }}%</strong><strong>{{ Math.round(demoMetrics.precision * 100) }}%</strong><span class="trend-up"><ArrowUpRight :size="13" /> +{{ Math.round((demoMetrics.precision - baselineVersionMetrics.precision) * 100) }} pp</span></div>
-                <div class="comparison-row"><span>Recall</span><strong>{{ Math.round(baselineVersionMetrics.recall * 100) }}%</strong><strong>{{ Math.round(demoMetrics.recall * 100) }}%</strong><span class="trend-up"><ArrowUpRight :size="13" /> +{{ Math.round((demoMetrics.recall - baselineVersionMetrics.recall) * 100) }} pp</span></div>
-                <div class="comparison-row"><span>F1</span><strong>{{ Math.round(baselineVersionMetrics.f1 * 100) }}%</strong><strong>{{ Math.round(demoMetrics.f1 * 100) }}%</strong><span class="trend-up"><ArrowUpRight :size="13" /> +{{ Math.round((demoMetrics.f1 - baselineVersionMetrics.f1) * 100) }} pp</span></div>
-                <div class="comparison-row"><span>Falsos positivos</span><strong>{{ Math.round(baselineVersionMetrics.falsePositiveRate * 100) }}%</strong><strong>{{ Math.round(demoMetrics.falsePositiveRate * 100) }}%</strong><span class="trend-down"><ArrowUpRight :size="13" /> −{{ Math.round((baselineVersionMetrics.falsePositiveRate - demoMetrics.falsePositiveRate) * 100) }} pp</span></div>
-              </div>
-              <div class="calibration-note"><CircleHelp :size="13" /> Comparación frente a la línea base de calibración del modelo.</div>
-            </section>
-
-            <section class="panel">
-              <div class="panel-head"><div><h2>Registro de validaciones</h2><p>Últimas ejecuciones sobre la base etiquetada</p></div></div>
-              <div class="case-history-list">
-                <div v-for="entry in auditLog.slice(0, 6)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
-              </div>
-            </section>
-
-            <section class="panel contrast-panel-flat">
-              <div class="panel-head"><div><h2>Contraste de contextos</h2><p>Casos parecidos, decisiones distintas</p></div><span class="mono-tag">CONTEXTO</span></div>
-              <div class="contrast-cases contrast-cases-compact">
-                <article class="contrast-case contrast-alert">
-                  <div class="contrast-top"><span class="contrast-icon"><ShieldAlert :size="15" /></span><span class="status-pill status-pending"><span></span>Revisar</span></div>
-                  <h3>Dispositivo compartido, alta recurrencia</h3>
-                  <p>Tres clientes usan el mismo dispositivo en 22 horas y comparten un contacto no declarado.</p>
-                  <button class="contrast-open" @click="openCaseById('R-2841')">Ver el caso <ArrowRight :size="13" /></button>
-                </article>
-                <div class="contrast-divider"><span>VS</span></div>
-                <article class="contrast-case contrast-legitimate">
-                  <div class="contrast-top"><span class="contrast-icon contrast-icon-green"><UsersRound :size="15" /></span><span class="status-pill status-relevant"><span></span>Contextualizado</span></div>
-                  <h3>Dirección compartida, vínculo declarado</h3>
-                  <p>Dos clientes comparten domicilio, declaran parentesco y usan dispositivos distintos.</p>
-                  <button class="contrast-open" @click="openCaseById('R-2836')">Ver el caso <ArrowRight :size="13" /></button>
-                </article>
-              </div>
-            </section>
-          </div>
-        </div>
-        <p class="page-footnote"><Shield :size="13" /> Las métricas orientan la calibración del modelo y no constituyen criterios oficiales de la entidad.</p>
-      </section>
-
-      <section v-else-if="currentView === 'settings'" class="view">
-        <div class="view-head">
-          <div>
-            <div class="eyebrow"><span class="eyebrow-dot"></span> GOBIERNO, AGENTES Y PARÁMETROS</div>
-            <h1>Configuración</h1>
-            <p>Panel de control del sistema: criterios de priorización, reglas de detección, agentes de IA, permisos y auditoría.</p>
-          </div>
-          <span class="version-badge"><GitBranch :size="14" /> Versión activa <strong>v{{ configVersion }}</strong></span>
-        </div>
-
-        <div class="settings-sections" role="tablist" aria-label="Secciones de configuración">
-          <button v-for="section in ([
-            { id: 'criterios', label: 'Criterios y umbrales' },
-            { id: 'reglas', label: 'Reglas de detección' },
-            { id: 'agentes', label: 'Agentes IA' },
-            { id: 'gobernanza', label: 'Gobernanza y auditoría' },
-          ] as { id: SettingsSection; label: string }[])" :key="section.id" class="settings-pill" :class="{ 'settings-pill-active': settingsSection === section.id }" role="tab" :aria-selected="settingsSection === section.id" @click="settingsSection = section.id">
-            {{ section.label }}
+        <div class="settings-sections" role="tablist" aria-label="Secciones de detección">
+          <button class="settings-pill" :class="{ 'settings-pill-active': detectionSection === 'criterios' }" role="tab" :aria-selected="detectionSection === 'criterios'" @click="detectionSection = 'criterios'">
+            <SlidersHorizontal :size="14" /> Criterios y reglas
+          </button>
+          <button class="settings-pill" :class="{ 'settings-pill-active': detectionSection === 'agentes' }" role="tab" :aria-selected="detectionSection === 'agentes'" @click="detectionSection = 'agentes'">
+            <ShieldCheck :size="14" /> Agentes IA
           </button>
         </div>
 
-        <div v-if="settingsSection === 'criterios'" class="settings-grid">
+        <div v-if="detectionSection === 'criterios'" class="settings-grid">
           <div class="settings-main">
             <section class="panel">
               <div class="panel-head settings-head"><div><h2>Ponderación del puntaje</h2><p>La suma de pesos debe ser exactamente 100 %.</p></div><span class="weight-total" :class="{ 'weight-invalid': totalWeight !== 100 }">{{ totalWeight }}<small>%</small></span></div>
@@ -1842,10 +1716,31 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             <section class="panel">
               <div class="panel-head settings-head"><div><h2>Umbral de prioridad alta</h2><p>Casos por encima de este puntaje se destacan para revisión.</p></div></div>
               <div class="threshold-setting">
-                <div><strong>Umbral vigente</strong><small>Requiere versión, justificación y aprobación para cambiar.</small></div>
+                <div><strong>Umbral en edición</strong><small>Requiere versión, justificación y aprobación para activar.</small></div>
                 <label class="threshold-input"><input v-model.number="riskThreshold" type="number" min="40" max="95" aria-label="Umbral de prioridad alta" /><span>/ 100</span></label>
               </div>
               <div class="threshold-scale"><span>40</span><input v-model.number="riskThreshold" type="range" min="40" max="95" aria-label="Ajustar umbral de prioridad alta" /><span>95</span></div>
+              <div class="dist-rows">
+                <div class="dist-row"><span class="risk-pill risk-alta">Alta</span><span class="dist-desc">score ≥ {{ riskThreshold }}</span><strong>{{ thresholdDistribution.alta }} casos</strong></div>
+                <div class="dist-row"><span class="risk-pill risk-media">Media</span><span class="dist-desc">45 a {{ riskThreshold - 1 }}</span><strong>{{ thresholdDistribution.media }} casos</strong></div>
+                <div class="dist-row"><span class="risk-pill risk-baja">Baja</span><span class="dist-desc">score &lt; 45</span><strong>{{ thresholdDistribution.baja }} casos</strong></div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <div class="panel-head settings-head"><div><h2>Reglas de detección</h2><p>Definidas por especialistas; su activación es un control operativo auditado</p></div><span class="mono-tag">MOTOR v1.3</span></div>
+              <div class="rules-rows">
+                <div v-for="rule in detectionRules" :key="rule.id" class="rule-row">
+                  <span class="rule-id">{{ rule.id }}</span>
+                  <span class="rule-body">
+                    <strong>{{ rule.name }}</strong>
+                    <small>{{ rule.detail }}</small>
+                    <span class="rule-meta"><span class="mono-tag">VERSIÓN {{ rule.version }}</span><span class="risk-pill" :class="riskClass(rule.severity)">{{ rule.severity }}</span></span>
+                  </span>
+                  <button class="toggle-control" :class="{ 'toggle-on': ruleState(rule.id) }" role="switch" :aria-checked="ruleState(rule.id)" :aria-label="`Activar regla ${rule.id}`" @click="toggleRule(rule.id, !ruleState(rule.id))"><span></span></button>
+                </div>
+              </div>
+              <div class="calibration-note"><Shield :size="13" /> Las reglas no bloquean clientes ni aprueban solicitudes: solo generan señales para investigación.</div>
             </section>
 
             <section class="panel">
@@ -1868,9 +1763,8 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             <section class="panel config-context">
               <div class="config-stamp"><Settings2 :size="17" /></div>
               <h2>Antes de activar cambios</h2>
-              <p>Los criterios de puntaje solo se guardan tras confirmar una justificación. Las reglas y agentes se controlan de forma operativa y quedan auditados.</p>
+              <p>Los criterios de puntaje solo se guardan tras confirmar una justificación. Las reglas se controlan de forma operativa y quedan auditadas.</p>
               <div class="context-list"><span><Check :size="13" /> Valores versionados</span><span><Check :size="13" /> Auditoría local</span><span><Check :size="13" /> Comparación de escenarios</span></div>
-              <button class="button button-tertiary" @click="navigate('validation')"><Activity :size="14" /> Ver validación</button>
             </section>
             <section class="panel">
               <div class="panel-head"><div><h2>Historial de versiones</h2><p>Cambios guardados</p></div></div>
@@ -1888,65 +1782,61 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           </aside>
         </div>
 
-        <div v-else-if="settingsSection === 'reglas'" class="panel rules-panel-table">
-          <div class="panel-head"><div><h2>Reglas de detección</h2><p>Definidas por especialistas; su activación es un control operativo auditado</p></div><span class="mono-tag">MOTOR v1.3</span></div>
-          <div class="rules-rows">
-            <div v-for="rule in detectionRules" :key="rule.id" class="rule-row">
-              <span class="rule-id">{{ rule.id }}</span>
-              <span class="rule-body">
-                <strong>{{ rule.name }}</strong>
-                <small>{{ rule.detail }}</small>
-                <span class="rule-meta"><span class="mono-tag">VERSIÓN {{ rule.version }}</span><span class="risk-pill" :class="riskClass(rule.severity)">{{ rule.severity }}</span></span>
-              </span>
-              <button class="toggle-control" :class="{ 'toggle-on': ruleState(rule.id) }" role="switch" :aria-checked="ruleState(rule.id)" :aria-label="`Activar regla ${rule.id}`" @click="toggleRule(rule.id, !ruleState(rule.id))"><span></span></button>
-            </div>
-          </div>
-          <div class="calibration-note"><Shield :size="13" /> Las reglas no bloquean clientes ni aprueban solicitudes: solo generan señales para investigación.</div>
-        </div>
-
-        <div v-else-if="settingsSection === 'agentes'" class="agents-grid">
-          <section v-for="agent in agentCatalog" :key="agent.id" class="panel agent-card">
-            <div class="agent-card-head">
-              <span class="agent-icon"><component :is="agent.icon" :size="17" /></span>
-              <div><h2>{{ agent.name }}</h2><span class="mono-tag">SOLO LECTURA · SIN ACCIONES IRREVERSIBLES</span></div>
-              <button class="toggle-control" :class="{ 'toggle-on': agentStates[agent.id] }" role="switch" :aria-checked="agentStates[agent.id]" :aria-label="`Activar ${agent.name}`" @click="toggleAgent(agent.id, !agentStates[agent.id])"><span></span></button>
-            </div>
-            <p>{{ agent.description }}</p>
-            <div class="agent-tools"><span>HERRAMIENTAS</span><small>{{ agent.tools }}</small></div>
-          </section>
-          <div class="calibration-note agents-note"><Shield :size="13" /> Los agentes no modifican datos fuente, no cambian reglas, no fusionan entidades y no generan conclusiones sin evidencia.</div>
-        </div>
-
-        <div v-else-if="settingsSection === 'gobernanza'" class="governance-grid">
-          <section class="panel">
-            <div class="panel-head"><div><h2>Roles y permisos</h2><p>Acceso basado en roles con privilegios mínimos</p></div><Shield :size="16" class="muted-icon" /></div>
-            <div class="roles-rows">
-              <div v-for="role in governanceRoles" :key="role.role" class="role-row">
-                <strong>{{ role.role }}</strong>
-                <div class="role-permissions"><span v-for="permission in role.permissions" :key="permission"><Check :size="12" /> {{ permission }}</span></div>
-                <small class="mono-tag">{{ role.session }}</small>
+        <div v-else class="agents-layout">
+          <div class="agents-grid">
+            <section v-for="agent in agentCatalog" :key="agent.id" class="panel agent-card">
+              <div class="agent-card-head">
+                <span class="agent-icon"><component :is="agent.icon" :size="17" /></span>
+                <div><h2>{{ agent.name }}</h2><span class="mono-tag">SOLO LECTURA · SIN ACCIONES IRREVERSIBLES</span></div>
+                <button class="toggle-control" :class="{ 'toggle-on': agentStates[agent.id] }" role="switch" :aria-checked="agentStates[agent.id]" :aria-label="`Activar ${agent.name}`" @click="toggleAgent(agent.id, !agentStates[agent.id])"><span></span></button>
               </div>
-            </div>
-          </section>
-
-          <section class="panel">
-            <div class="panel-head"><div><h2>Registro de auditoría</h2><p>Todas las acciones registradas</p></div><button class="button button-secondary button-compact" @click="downloadAudit"><Download :size="14" /> Exportar</button></div>
-            <div class="case-history-list audit-full">
-              <div v-for="entry in auditLog.slice(0, 12)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
-            </div>
-          </section>
-
-          <div class="local-data-actions governance-note">
-            <span><Database :size="14" /> Los cambios y decisiones se guardan en este navegador.</span>
-            <button class="text-button" @click="resetDemoData">Restaurar red inicial</button>
+              <p>{{ agent.description }}</p>
+              <div class="agent-tools"><span>HERRAMIENTAS</span><small>{{ agent.tools }}</small></div>
+            </section>
           </div>
+
+          <div class="agents-columns">
+            <section class="panel">
+              <div class="panel-head"><div><h2>Actividad de agentes</h2><p>Últimas acciones ejecutadas en tiempo real</p></div><span class="mono-tag">{{ engineLog.length }} EVENTOS</span></div>
+              <AgentLog
+                class="panel-log"
+                :entries="recentAgentActivity"
+                :agent-icons="agentIcons"
+                :agent-labels="agentLabels"
+                :auto-scroll="true"
+                max-height="280px"
+              />
+            </section>
+
+            <div class="agents-side">
+              <section class="panel">
+                <div class="panel-head"><div><h2>Permisos y supervisión</h2><p>Acceso basado en roles con privilegios mínimos</p></div><Shield :size="16" class="muted-icon" /></div>
+                <div class="roles-rows">
+                  <div v-for="role in governanceRoles" :key="role.role" class="role-row">
+                    <strong>{{ role.role }}</strong>
+                    <div class="role-permissions"><span v-for="permission in role.permissions" :key="permission"><Check :size="12" /> {{ permission }}</span></div>
+                    <small class="mono-tag">{{ role.session }}</small>
+                  </div>
+                </div>
+              </section>
+
+              <section class="panel">
+                <div class="panel-head"><div><h2>Registro de auditoría</h2><p>Todas las acciones registradas</p></div><button class="button button-secondary button-compact" @click="downloadAudit"><Download :size="14" /> Exportar</button></div>
+                <div class="case-history-list audit-full">
+                  <div v-for="entry in auditLog.slice(0, 10)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <div class="calibration-note agents-note"><Shield :size="13" /> Los agentes no modifican datos fuente, no cambian reglas, no fusionan entidades y no generan conclusiones sin evidencia.</div>
         </div>
       </section>
     </main>
 
     <nav class="mobile-tabs" aria-label="Navegación móvil">
       <button
-        v-for="item in navItems.filter((entry) => entry.id !== 'settings').slice(0, 5)"
+        v-for="item in navItems"
         :key="item.id"
         :class="{ 'mobile-tab-active': currentView === item.id || (currentView === 'case' && item.id === 'cases') }"
         @click="navigate(item.id)"

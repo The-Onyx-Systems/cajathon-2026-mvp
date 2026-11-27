@@ -698,26 +698,6 @@ export const initialWeights = {
   reglas: 20,
 }
 
-export const demoValidationCounts = {
-  truePositive: 21,
-  falsePositive: 4,
-  falseNegative: 6,
-  trueNegative: 29,
-}
-
-const { truePositive, falsePositive, falseNegative, trueNegative } = demoValidationCounts
-const precision = truePositive / (truePositive + falsePositive)
-const recall = truePositive / (truePositive + falseNegative)
-
-export const demoMetrics = {
-  precision,
-  recall,
-  f1: (2 * precision * recall) / (precision + recall),
-  falsePositiveRate: falsePositive / (falsePositive + trueNegative),
-  investigationMinutes: 18,
-  verifiedEvidence: 0.92,
-}
-
 const dateTimeFormatter = new Intl.DateTimeFormat('es-PE', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false })
 const dateFormatter = new Intl.DateTimeFormat('es-PE', { day: '2-digit', month: 'short', year: 'numeric' })
 const timeFormatter = new Intl.DateTimeFormat('es-PE', { hour: '2-digit', minute: '2-digit', hour12: false })
@@ -757,9 +737,18 @@ export type SimStepKind =
 export interface SimStep {
   kind: SimStepKind
   at: string
-  text: string
+  action: string
+  result: string
   entityIds?: string[]
   relationIds?: string[]
+}
+
+export interface EngineLogEntry {
+  id: number
+  kind: SimStepKind
+  at: string
+  action: string
+  result: string
 }
 
 export const simulationCaseId = 'R-2844'
@@ -820,17 +809,17 @@ export const simulationRelations: Relation[] = [
 ]
 
 export const simulationSteps: SimStep[] = [
-  { kind: 'ingesta', at: '19:30', text: 'Lote nocturno: ingresan tres solicitudes de capital de trabajo (S-2844, S-2845 y S-2846). Los datos se normalizan y se registra su procedencia.', entityIds: ['p-sofia', 's-2844', 'p-mario', 's-2845', 'p-daniela', 's-2846'], relationIds: ['rel-s1', 'rel-s2', 'rel-s3'] },
-  { kind: 'explorador', at: '19:38', text: 'El agente explorador consulta la red alrededor de las nuevas solicitudes y localiza sesiones originadas desde un mismo dispositivo.', entityIds: ['d-9x4'], relationIds: ['rel-s4', 'rel-s5'] },
-  { kind: 'analista', at: '19:41', text: 'El agente analista detecta un indicador de riesgo: una tercera solicitud también se originó desde DEV-9X4 dentro de una ventana de 14 horas.', entityIds: [], relationIds: ['rel-s6'] },
-  { kind: 'ingesta', at: '19:40', text: 'Llega un registro de contacto adicional asociado a una de las solicitantes del lote.', entityIds: ['t-955112'], relationIds: ['rel-s7'] },
-  { kind: 'verificador', at: '19:46', text: 'El agente verificador comprueba las fuentes: sesiones confirmadas con confianza 96 % y 94 %; el contacto no aparece declarado (85 %). No se encontró información contradictoria.' },
-  { kind: 'reglas', at: '19:48', text: 'El motor evalúa la regla R-04 (contacto compartido no declarado) y la regla R-05 (secuencia temporal). Ambas condiciones se cumplen sobre parámetros v1.3.' },
-  { kind: 'analista', at: '19:50', text: 'Indicadores consolidados: recurrencia de dispositivo 3/14 h y montos similares en el lote. Prioridad estimada de investigación: 88/100.' },
-  { kind: 'alerta', at: '19:52', text: 'ALERTA AL-910 generada (Alta): dispositivo y contacto compartidos entre tres solicitantes sin vínculo declarado. Se crea el caso R-2844.' },
-  { kind: 'investigador', at: '19:55', text: 'El agente investigador organiza el expediente preliminar con las evidencias EV-101 y EV-102 y propone preguntas de revisión para el especialista.' },
-  { kind: 'auditor', at: '19:57', text: 'El agente auditor verifica la trazabilidad del flujo: permisos de agentes respetados, parámetros vigentes y registro de acciones completo.' },
-  { kind: 'sistema', at: '20:00', text: 'El caso R-2844 queda disponible para el supervisor con sus alertas, evidencia y grafo. La decisión final es humana.' },
+  { kind: 'ingesta', at: '19:30', action: 'Lote nocturno incorporado', result: 'Tres solicitudes de capital de trabajo (S-2844, S-2845 y S-2846) normalizadas y registradas con su procedencia.', entityIds: ['p-sofia', 's-2844', 'p-mario', 's-2845', 'p-daniela', 's-2846'], relationIds: ['rel-s1', 'rel-s2', 'rel-s3'] },
+  { kind: 'explorador', at: '19:38', action: 'Exploración de la red', result: 'Sesiones localizadas alrededor de las nuevas solicitudes: dos se originaron desde un mismo dispositivo.', entityIds: ['d-9x4'], relationIds: ['rel-s4', 'rel-s5'] },
+  { kind: 'ingesta', at: '19:40', action: 'Contacto adicional registrado', result: 'Un registro de contacto asociado a una de las solicitantes del lote ingresó a la red.', entityIds: ['t-955112'], relationIds: ['rel-s7'] },
+  { kind: 'analista', at: '19:41', action: 'Análisis de recurrencia', result: 'Indicador de riesgo detectado: una tercera solicitud también se originó desde DEV-9X4 en una ventana de 14 horas.', entityIds: [], relationIds: ['rel-s6'] },
+  { kind: 'verificador', at: '19:46', action: 'Verificación de fuentes', result: 'Sesiones confirmadas con confianza 96 % y 94 %; el contacto no aparece declarado (85 %). Sin información contradictoria.' },
+  { kind: 'reglas', at: '19:48', action: 'Reglas R-04 y R-05 evaluadas', result: 'Ambas condiciones se cumplen sobre los parámetros vigentes v1.3.' },
+  { kind: 'analista', at: '19:50', action: 'Indicadores consolidados', result: 'Recurrencia de dispositivo 3/14 h y montos similares en el lote. Prioridad estimada de investigación: 88/100.' },
+  { kind: 'alerta', at: '19:52', action: 'Alerta AL-910 generada', result: 'Dispositivo y contacto compartidos entre tres solicitantes sin vínculo declarado. El caso R-2844 se crea para revisión.' },
+  { kind: 'investigador', at: '19:55', action: 'Expediente preliminar preparado', result: 'Evidencias EV-101 y EV-102 organizadas con preguntas de revisión propuestas para el especialista.' },
+  { kind: 'auditor', at: '19:57', action: 'Trazabilidad verificada', result: 'Permisos de agentes respetados, parámetros vigentes y registro de acciones completo.' },
+  { kind: 'sistema', at: '20:00', action: 'Caso disponible para el supervisor', result: 'El caso R-2844 queda listo con sus alertas, evidencia y grafo. La decisión final es humana.' },
 ]
 
 export function buildSimulationCase(): AlertCase {
