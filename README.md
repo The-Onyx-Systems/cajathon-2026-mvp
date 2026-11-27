@@ -4,11 +4,13 @@ Prototipo web demostrativo para explorar relaciones de riesgo y revisar alertas 
 
 ## Ejecutar localmente
 
+El proyecto usa **pnpm** como gestor de paquetes.
+
 ```bash
-npm install
+pnpm install
 cp .env.example .env
 # Opcional: agrega tu clave de OpenRouter a OPENROUTER_API_KEY en .env
-npm run dev
+pnpm dev
 ```
 
 La aplicación está disponible en la URL local que indique Vite. Sin una clave OpenRouter, el resumen de investigación usa un fallback determinista. La clave no se incluye en el bundle del navegador; solo la lee el middleware local de Vite. La compilación de producción no incluye ese endpoint y conserva el fallback local.
@@ -20,17 +22,18 @@ Variables opcionales:
 
 ## Recorrido de la demostración
 
-1. En **Resumen**, selecciona una alerta prioritaria o inicia una revisión.
-2. En el expediente, explora el grafo, revisa evidencias y fuentes, prepara el resumen asistido y registra una decisión humana.
-3. En **Validación**, compara un patrón de alta recurrencia con un vínculo legítimo contextualizado.
-4. En **Configuración**, modifica ponderaciones o umbrales y guarda una versión. El puntaje de los casos sintéticos se recalcula con los parámetros guardados.
-5. En **Cargar datos**, valida localmente estructura CSV o JSON. Esta acción no altera el dataset de demostración.
+1. En **Escenarios**, elige un caso de uso predefinido; se abre directamente su red de relaciones sobre el lienzo del explorador.
+2. En el **Explorador**, selecciona entidades para destacar vínculos, consulta la evidencia del caso y abre el expediente.
+3. En el expediente, revisa el grafo, la evidencia con fuentes y confianza, prepara el resumen asistido y registra una decisión humana.
+4. En **Validación**, compara un patrón de alta recurrencia con un vínculo legítimo contextualizado.
+5. En **Configuración**, modifica ponderaciones o umbrales, revisa el impacto antes de activar y guarda una versión con justificación. El puntaje de los casos sintéticos se recalcula con los parámetros guardados.
+6. En **Cargar datos**, valida localmente estructura CSV o JSON. Esta acción no altera el dataset de demostración.
 
-Las decisiones, el historial y los parámetros se guardan en `localStorage`. **Restaurar datos de demostración** vuelve a cargar los casos iniciales. Las métricas y los puntajes son ilustrativos y no representan resultados históricos ni criterios oficiales de la entidad.
+Las decisiones, el historial y los parámetros se guardan en `localStorage`. **Restaurar datos de demostración** (en Configuración) vuelve a cargar los casos iniciales. Las métricas y los puntajes son ilustrativos y no representan resultados históricos ni criterios oficiales de la entidad.
 
 ## Comprobaciones
 
 ```bash
-npm run typecheck
-npm run build
+pnpm run typecheck
+pnpm run build
 ```
