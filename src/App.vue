@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import {
-  Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown,
-  ChevronLeft, CircleHelp, Clock3, Command, Database, Download, Fingerprint, FileCheck2,
-  FileSearch, Filter, GitBranch, LayoutGrid, LoaderCircle, MoreHorizontal, Network,
-  PanelRight, Plus, Search, Settings2, Shield, ShieldAlert, SlidersHorizontal, Sparkles,
-  Upload, UserRound, UsersRound, X,
+  Activity, AlertTriangle, ArrowRight, ArrowUpRight, Bell, Check, ChevronDown, ChevronLeft,
+  CircleAlert, CircleHelp, Clock3, Command, Database, Download, FileCheck2, FileSearch, Filter,
+  FolderKanban, Fingerprint, GitBranch, LoaderCircle, MoreHorizontal, Network, Plus, Search, Settings2, Shield,
+  ShieldAlert, SlidersHorizontal, Sparkles, Upload, UsersRound, X,
 } from '@lucide/vue'
+import GraphCanvas from './components/GraphCanvas.vue'
+import DetailPanel, { type EntityDetail, type PanelCaseChip, type RelationDetail } from './components/DetailPanel.vue'
+import { entityIcons, entityTypeLabels } from './icons'
 import {
-  createDemoCases, demoMetrics, demoValidationCounts, initialWeights, seedCases, seedGraph,
-  type AlertCase, type CaseStatus, type GraphNode, type RiskLevel,
+  baselineScores, createDemoCases, demoMetrics, demoValidationCounts, entities, formatDateTime,
+  initialWeights, relations,
+  type AlertCase, type CaseStatus, type Entity, type Evidence, type RiskLevel,
 } from './data'
 
-type ViewName = 'scenarios' | 'explorer' | 'alerts' | 'case' | 'validation' | 'settings'
+type ViewName = 'global' | 'cases' | 'case' | 'alerts' | 'validation' | 'settings'
 type WeightKey = keyof typeof initialWeights
-type ScenarioKind = 'risk' | 'ambiguous' | 'legitimate'
 
 interface AuditEntry {
   id: string
@@ -23,18 +25,9 @@ interface AuditEntry {
   type: 'decision' | 'system' | 'config'
 }
 
-interface Scenario {
-  id: string
-  caseId: string
-  kind: ScenarioKind
-  title: string
-  story: string
-  tags: string[]
-}
-
-const navItems: { id: Exclude<ViewName, 'case'>; label: string; icon: typeof LayoutGrid }[] = [
-  { id: 'scenarios', label: 'Escenarios', icon: LayoutGrid },
-  { id: 'explorer', label: 'Explorador', icon: Network },
+const navItems: { id: Exclude<ViewName, 'case'>; label: string; icon: typeof FolderKanban }[] = [
+  { id: 'global', label: 'Red global', icon: Network },
+  { id: 'cases', label: 'Casos', icon: FolderKanban },
   { id: 'alerts', label: 'Alertas', icon: ShieldAlert },
   { id: 'validation', label: 'Validación', icon: Activity },
   { id: 'settings', label: 'Configuración', icon: SlidersHorizontal },
@@ -48,52 +41,24 @@ const weightLabels: Record<WeightKey, string> = {
   reglas: 'Reglas de riesgo',
 }
 
-const scenarios: Scenario[] = [
-  {
-    id: 's1',
-    caseId: 'R-2841',
-    kind: 'risk',
-    title: 'Dispositivo compartido y solicitudes en cascada',
-    story: 'Cuatro solicitudes de capital de trabajo comparten el dispositivo DEV-7K2 y un contacto no declarado en menos de 36 horas.',
-    tags: ['4 solicitudes', '36 horas', '2 teléfonos'],
-  },
-  {
-    id: 's2',
-    caseId: 'R-2831',
-    kind: 'risk',
-    title: 'Red de negocios con un mismo contacto',
-    story: 'Tres negocios sin relación declarada comparten el teléfono de contacto y repiten montos con variación menor al 3 %.',
-    tags: ['3 negocios', '1 contacto', 'regla R-04'],
-  },
-  {
-    id: 's3',
-    caseId: 'R-2839',
-    kind: 'ambiguous',
-    title: 'Dirección probable entre dos negocios',
-    story: 'Dos domicilios con 82 % de similitud textual; falta confirmar el interior para distinguir un vínculo legítimo.',
-    tags: ['82 % de similitud', 'pendiente de confirmar'],
-  },
-  {
-    id: 's4',
-    caseId: 'R-2836',
-    kind: 'legitimate',
-    title: 'Vínculo familiar declarado',
-    story: 'Dos solicitudes comparten domicilio, declaran parentesco y se originan en dispositivos distintos con meses de diferencia.',
-    tags: ['parentesco declarado', 'dispositivos distintos'],
-  },
-]
+const entitiesById = Object.fromEntries(entities.map((entity) => [entity.id, entity])) as Record<string, Entity>
+const relationsById = Object.fromEntries(relations.map((relation) => [relation.id, relation]))
 
 const cases = ref<AlertCase[]>(createDemoCases())
-const currentView = ref<ViewName>('scenarios')
+const currentView = ref<ViewName>('global')
 const selectedCaseId = ref('R-2841')
+const activeAlertId = ref('')
+const panelEntityId = ref('')
+const panelRelationId = ref('')
+const globalCaseFilter = ref('all')
+const entityQuery = ref('')
 const searchTerm = ref('')
 const riskFilter = ref<'Todas' | RiskLevel>('Todas')
 const statusFilter = ref<'Todos' | CaseStatus>('Todos')
 const toastMessage = ref('')
 const toastTimer = ref<number>()
-const explorerPanelOpen = ref(true)
 const isSearchFocused = ref(false)
-const activeGraphNode = ref('')
+const showNotifications = ref(false)
 const aiSummary = ref('')
 const aiState = ref<'idle' | 'loading' | 'ready' | 'fallback'>('idle')
 const aiModel = ref('')
@@ -109,10 +74,9 @@ const supervisorApproval = ref(false)
 const importInput = ref<HTMLInputElement>()
 const showImport = ref(false)
 const importMessage = ref('')
-const showNotifications = ref(false)
 const auditLog = ref<AuditEntry[]>([
-  { id: 'a1', text: 'Se generaron 6 alertas de demostración', time: 'Hoy, 09:42', type: 'system' },
-  { id: 'a2', text: 'R-2836 marcada como relevante', time: 'Hoy, 09:18', type: 'decision' },
+  { id: 'a1', text: 'Se generaron 8 alertas sobre la red global sintética', time: 'Hoy, 10:05', type: 'system' },
+  { id: 'a2', text: 'R-2836 marcada como relevante tras revisión', time: 'Hoy, 09:18', type: 'decision' },
   { id: 'a3', text: 'Reglas de riesgo v1.3 ejecutadas', time: 'Hoy, 08:55', type: 'config' },
 ])
 
@@ -120,11 +84,109 @@ const selectedCase = computed(() => cases.value.find((item) => item.id === selec
 const openCases = computed(() => cases.value.filter((item) => !['Descartada', 'Relevante'].includes(item.status)))
 const awaitingReviewCases = computed(() => cases.value.filter((item) => ['Pendiente', 'En revisión'].includes(item.status)))
 const highPriorityCases = computed(() => cases.value.filter((item) => item.risk === 'Alta'))
-const totalWeight = computed(() => Object.values(weights.value).reduce((sum, item) => sum + item, 0))
 const hasHighAlert = computed(() => cases.value.some((item) => item.risk === 'Alta' && item.status === 'Pendiente'))
-const todayLabel = new Intl.DateTimeFormat('es-PE', { weekday: 'long', day: '2-digit', month: 'long' })
-  .format(new Date())
-  .toLocaleUpperCase('es')
+
+const caseEntities = computed<Entity[]>(() => {
+  const item = selectedCase.value
+  return item.entityIds.map((id) => entitiesById[id]).filter((entity): entity is Entity => Boolean(entity))
+})
+const caseRelations = computed(() => {
+  const item = selectedCase.value
+  return relations.filter((relation) => item.relationIds.includes(relation.id))
+})
+
+const highlightEntityIds = computed(() => {
+  if (globalCaseFilter.value === 'all') return null
+  const item = cases.value.find((entry) => entry.id === globalCaseFilter.value)
+  return item?.entityIds ?? null
+})
+const highlightRelationIds = computed(() => {
+  if (globalCaseFilter.value === 'all') return null
+  const item = cases.value.find((entry) => entry.id === globalCaseFilter.value)
+  return item?.relationIds ?? null
+})
+const filterCase = computed(() => (globalCaseFilter.value === 'all' ? null : cases.value.find((entry) => entry.id === globalCaseFilter.value) ?? null))
+
+const filteredCases = computed(() => {
+  const needle = searchTerm.value.trim().toLocaleLowerCase('es')
+  return cases.value.filter((item) => {
+    const person = entitiesById[item.personId]
+    const haystack = `${item.id} ${person?.label ?? ''} ${person?.attributes.find((attribute) => attribute.label === 'Distrito')?.value ?? ''} ${item.pattern}`.toLocaleLowerCase('es')
+    const matchesText = !needle || haystack.includes(needle)
+    const matchesRisk = riskFilter.value === 'Todas' || item.risk === riskFilter.value
+    const matchesStatus = statusFilter.value === 'Todos' || item.status === statusFilter.value
+    return matchesText && matchesRisk && matchesStatus
+  })
+})
+
+const allAlerts = computed(() => cases.value
+  .flatMap((item) => item.alerts.map((alert) => ({ ...alert, caseId: item.id, casePattern: item.pattern, caseStatus: item.status })))
+  .sort((a, b) => b.detectedAt.localeCompare(a.detectedAt)))
+
+const entitySearchResults = computed(() => {
+  const needle = entityQuery.value.trim().toLocaleLowerCase('es')
+  if (!needle) return []
+  return entities
+    .filter((entity) => entity.label.toLocaleLowerCase('es').includes(needle))
+    .slice(0, 7)
+})
+
+function caseChip(item: AlertCase): PanelCaseChip {
+  return { id: item.id, pattern: item.pattern, status: item.status, risk: item.risk }
+}
+
+const detail = computed<{ mode: 'entity'; data: EntityDetail } | { mode: 'relation'; data: RelationDetail } | null>(() => {
+  if (panelRelationId.value) {
+    const relation = relationsById[panelRelationId.value]
+    if (!relation) return null
+    const from = entitiesById[relation.from]
+    const to = entitiesById[relation.to]
+    if (!from || !to) return null
+    const containingCases = cases.value.filter((item) => item.relationIds.includes(relation.id))
+    const evidenceChips = cases.value.flatMap((item) => item.evidence
+      .filter((entry) => entry.relationIds.includes(relation.id))
+      .map((entry) => ({ id: entry.id, title: entry.title, caseId: item.id })))
+    const seenEvidence = new Set<string>()
+    const deduplicatedEvidence = evidenceChips.filter((chip) => {
+      if (seenEvidence.has(chip.id)) return false
+      seenEvidence.add(chip.id)
+      return true
+    })
+    return {
+      mode: 'relation',
+      data: {
+        relation,
+        from,
+        to,
+        cases: containingCases.map(caseChip),
+        evidence: deduplicatedEvidence,
+      },
+    }
+  }
+  if (panelEntityId.value) {
+    const entity = entitiesById[panelEntityId.value]
+    if (!entity) return null
+    const rows = relations
+      .filter((relation) => relation.from === entity.id || relation.to === entity.id)
+      .map((relation) => {
+        const outgoing = relation.from === entity.id
+        const otherId = outgoing ? relation.to : relation.from
+        const other = entitiesById[otherId]
+        return {
+          relation,
+          otherId,
+          otherLabel: other?.label ?? otherId,
+          otherType: other?.type ?? 'persona',
+          outgoing,
+        }
+      })
+    const linkedCases = cases.value.filter((item) => item.entityIds.includes(entity.id))
+    return { mode: 'entity', data: { entity, relations: rows, cases: linkedCases.map(caseChip) } }
+  }
+  return null
+})
+
+const totalWeight = computed(() => Object.values(weights.value).reduce((sum, item) => sum + item, 0))
 const configurationChanged = computed(() =>
   JSON.stringify(weights.value) !== JSON.stringify(savedWeights.value)
   || riskThreshold.value !== savedThreshold.value
@@ -138,19 +200,33 @@ const configurationPreview = computed(() => cases.value.map((item) => {
 const previewHighCount = computed(() => configurationPreview.value.filter((item) => item.risk === 'Alta').length)
 const changedScoreCount = computed(() => configurationPreview.value.filter((preview) => preview.score !== cases.value.find((item) => item.id === preview.id)?.score).length)
 
-const filteredCases = computed(() => {
-  const needle = searchTerm.value.trim().toLocaleLowerCase('es')
-  return cases.value.filter((item) => {
-    const matchesText = !needle || `${item.id} ${item.applicant} ${item.district} ${item.type}`.toLocaleLowerCase('es').includes(needle)
-    const matchesRisk = riskFilter.value === 'Todas' || item.risk === riskFilter.value
-    const matchesStatus = statusFilter.value === 'Todos' || item.status === statusFilter.value
-    return matchesText && matchesRisk && matchesStatus
-  })
-})
+function caseDistrict(item: AlertCase) {
+  return entitiesById[item.personId]?.attributes.find((attribute) => attribute.label === 'Distrito')?.value ?? '—'
+}
 
-const graph = computed(() => seedGraph[selectedCaseId.value] ?? seedGraph['R-2841'])
-const graphNode = computed(() => graph.value.nodes.find((node) => node.id === activeGraphNode.value))
-const selectedScenario = computed(() => scenarios.find((item) => item.caseId === selectedCaseId.value))
+function casePersonLabel(item: AlertCase) {
+  return entitiesById[item.personId]?.label ?? item.personId
+}
+
+function caseDetectedAt(item: AlertCase) {
+  return item.alerts.map((alert) => alert.detectedAt).sort((a, b) => b.localeCompare(a))[0] ?? ''
+}
+
+function relationChip(relationId: string) {
+  const relation = relationsById[relationId]
+  if (!relation) return relationId
+  const from = entitiesById[relation.from]?.label ?? relation.from
+  const to = entitiesById[relation.to]?.label ?? relation.to
+  return relation.direction === 'bidireccional' ? `${from} ↔ ${to}` : `${from} → ${to}`
+}
+
+function severityIcon(severity: RiskLevel) {
+  return severity === 'Alta' ? ShieldAlert : severity === 'Media' ? AlertTriangle : CircleAlert
+}
+
+function evidenceIcon(kind: Evidence['kind']) {
+  return kind === 'network' ? Network : kind === 'behavior' ? Activity : kind === 'rule' ? ShieldAlert : UsersRound
+}
 
 function showToast(message: string) {
   toastMessage.value = message
@@ -158,41 +234,70 @@ function showToast(message: string) {
   toastTimer.value = window.setTimeout(() => (toastMessage.value = ''), 3200)
 }
 
+function closePanel() {
+  panelEntityId.value = ''
+  panelRelationId.value = ''
+}
+
 function navigate(view: ViewName) {
   currentView.value = view
   showNotifications.value = false
   isSearchFocused.value = false
+  closePanel()
+  activeAlertId.value = ''
   if (view !== 'case') aiState.value = 'idle'
 }
 
-function openCase(item: AlertCase) {
+function openEntity(id: string) {
+  panelRelationId.value = ''
+  panelEntityId.value = id
+}
+
+function openRelation(id: string) {
+  panelEntityId.value = ''
+  panelRelationId.value = id
+}
+
+function onCanvasEntity(id: string) {
+  if (panelEntityId.value === id && !panelRelationId.value) closePanel()
+  else openEntity(id)
+}
+
+function onCanvasRelation(id: string) {
+  if (panelRelationId.value === id && !panelEntityId.value) closePanel()
+  else openRelation(id)
+}
+
+function openCaseDetail(item: AlertCase, alertId = '') {
   selectedCaseId.value = item.id
-  activeGraphNode.value = ''
+  activeAlertId.value = alertId
   currentView.value = 'case'
   aiSummary.value = ''
   aiState.value = 'idle'
   isSearchFocused.value = false
+  showNotifications.value = false
+  closePanel()
 }
 
-function openScenario(caseId: string) {
-  selectedCaseId.value = caseId
-  activeGraphNode.value = ''
-  currentView.value = 'explorer'
-  isSearchFocused.value = false
-}
-
-function openCaseById(id: string) {
+function openCaseById(id: string, alertId = '') {
   const item = cases.value.find((entry) => entry.id === id)
-  if (item) openCase(item)
+  if (item) openCaseDetail(item, alertId)
+}
+
+function viewCaseInGlobal(item: AlertCase) {
+  globalCaseFilter.value = item.id
+  currentView.value = 'global'
+  closePanel()
+  activeAlertId.value = ''
 }
 
 function startNextReview() {
   const next = [...openCases.value].filter((item) => item.status === 'Pendiente').sort((a, b) => b.score - a.score)[0]
   if (!next) {
-    showToast('No hay alertas pendientes de revisión')
+    showToast('No hay casos pendientes de revisión')
     return
   }
-  openCase(next)
+  openCaseDetail(next, next.alerts[0]?.id ?? '')
 }
 
 function addAudit(text: string, type: AuditEntry['type'] = 'decision') {
@@ -213,29 +318,31 @@ function decide(status: CaseStatus, label: string) {
 }
 
 function useDemoSummary() {
-  if (!selectedCase.value) return
-  const facts = selectedCase.value.evidence.map((entry) => `${entry.title} [${entry.id}]`).join('; ')
-  aiSummary.value = `El expediente ${selectedCase.value.id} presenta ${selectedCase.value.connections} conexiones relevantes y una prioridad de revisión de ${selectedCase.value.score}/100. La evidencia disponible registra ${facts}. Estos hallazgos son señales para revisión y no confirman fraude. Se recomienda validar el contexto de los vínculos antes de determinar los siguientes pasos.`
+  const item = selectedCase.value
+  if (!item) return
+  const facts = item.evidence.map((entry) => `${entry.title} [${entry.id}]`).join('; ')
+  aiSummary.value = `El caso ${item.id} presenta ${item.relationIds.length} relaciones relevantes y una prioridad de revisión de ${item.score}/100. La evidencia disponible registra ${facts}. Estos hallazgos son señales para revisión y no confirman fraude. Se recomienda validar el contexto de los vínculos antes de determinar los siguientes pasos.`
   aiState.value = 'fallback'
 }
 
 async function analyzeCase() {
-  if (!selectedCase.value || aiState.value === 'loading') return
+  const item = selectedCase.value
+  if (!item || aiState.value === 'loading') return
   aiState.value = 'loading'
   aiSummary.value = ''
-  const evidence = selectedCase.value.evidence
-    .map((item) => `${item.id} | ${item.title} | ${item.detail} | fuente: ${item.source} | confianza: ${item.confidence}%`)
+  const evidence = item.evidence
+    .map((entry) => `${entry.id} | ${entry.title} | ${entry.detail} | fuente: ${entry.source} | confianza: ${entry.confidence}%`)
     .join('\n')
   try {
     const response = await fetch('/api/investigate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ caseId: selectedCase.value.id, evidence }),
+      body: JSON.stringify({ caseId: item.id, evidence }),
     })
     if (!response.ok) throw new Error('Servicio no disponible')
     const result = await response.json() as { summary?: string; model?: string }
     if (!result.summary?.trim()) throw new Error('Respuesta vacía')
-    const availableEvidence = new Set(selectedCase.value.evidence.map((entry) => entry.id))
+    const availableEvidence = new Set(item.evidence.map((entry) => entry.id))
     const citations = [...result.summary.matchAll(/\[(EV-\d+)\]/g)].map((match) => match[1])
     if (!citations.length || citations.some((citation) => !availableEvidence.has(citation))) {
       throw new Error('La respuesta no contiene referencias verificables')
@@ -243,20 +350,11 @@ async function analyzeCase() {
     aiSummary.value = result.summary.trim()
     aiModel.value = result.model ?? 'OpenRouter'
     aiState.value = 'ready'
-    addAudit(`${selectedCase.value.id}: análisis asistido generado`, 'system')
+    addAudit(`${item.id}: análisis asistido generado`, 'system')
   } catch {
     useDemoSummary()
     showToast('La respuesta no pudo verificarse; se usó un resumen local con evidencia')
   }
-}
-
-function nodeColor(node: GraphNode) {
-  if (node.id === activeGraphNode.value) return '#E1251B'
-  if (node.type === 'person') return '#E1251B'
-  if (node.type === 'application') return '#D97706'
-  if (node.type === 'device' || node.type === 'phone') return '#5B5B66'
-  if (node.type === 'address') return '#0E9F6E'
-  return '#6D4AE0'
 }
 
 function riskClass(risk: RiskLevel) {
@@ -272,22 +370,22 @@ function statusClass(status: CaseStatus) {
 }
 
 function calculateScore(item: AlertCase, nextWeights: typeof initialWeights, nextRuleEnabled: boolean) {
-  const baselineCase = seedCases.find((seed) => seed.id === item.id)
-  if (!baselineCase) return item.score
-  const baseline = baselineCase.score
+  const baseline = baselineScores[item.id]?.score ?? item.score
+  const baselineRisk = baselineScores[item.id]?.risk ?? item.risk
+  const connections = item.relationIds.length
   const averageEvidence = item.evidence.reduce((sum, entry) => sum + entry.confidence, 0) / Math.max(1, item.evidence.length)
   const dimensions: Record<WeightKey, number> = {
-    conectividad: Math.min(100, item.connections * 9 + 10),
-    estructura: Math.min(100, item.connections * 7 + (baselineCase.risk === 'Alta' ? 22 : 0)),
-    comportamiento: item.evidence.some((entry) => entry.type === 'behavior') ? 75 : baselineCase.risk === 'Baja' ? 25 : 56,
+    conectividad: Math.min(100, connections * 8 + 12),
+    estructura: Math.min(100, connections * 6 + (baselineRisk === 'Alta' ? 24 : 0)),
+    comportamiento: item.evidence.some((entry) => entry.kind === 'behavior') ? 75 : baselineRisk === 'Baja' ? 25 : 56,
     evidencia: averageEvidence,
-    reglas: item.evidence.some((entry) => entry.type === 'rule') ? 91 : baselineCase.risk === 'Baja' ? 29 : 62,
+    reglas: item.evidence.some((entry) => entry.kind === 'rule') ? 91 : baselineRisk === 'Baja' ? 29 : 62,
   }
   const delta = (Object.keys(dimensions) as WeightKey[]).reduce(
     (sum, key) => sum + ((nextWeights[key] - initialWeights[key]) * (dimensions[key] - baseline)) / 100,
     0,
   )
-  const ruleAdjustment = !nextRuleEnabled && item.evidence.some((entry) => entry.type === 'rule') ? 8 : 0
+  const ruleAdjustment = !nextRuleEnabled && item.evidence.some((entry) => entry.kind === 'rule') ? 8 : 0
   return Math.max(0, Math.min(100, Math.round(baseline + delta - ruleAdjustment)))
 }
 
@@ -329,23 +427,26 @@ function resetConfiguration() {
 function downloadReport() {
   const item = selectedCase.value
   const report = [
-    `Expediente ${item.id} — Plataforma demostrativa Trama`,
-    `Solicitante sintético: ${item.applicant}`,
-    `Prioridad de investigación: ${item.score}/100 (${item.risk})`,
-    `Estado: ${item.status}`,
+    `Caso ${item.id} — Plataforma demostrativa Trama`,
+    `Solicitante sintético: ${casePersonLabel(item)} · ${caseDistrict(item)}`,
+    `Prioridad de investigación: ${item.score}/100 (${item.risk}) · Estado: ${item.status}`,
+    `Detectada: ${formatDateTime(caseDetectedAt(item))}`,
     '',
-    'Evidencias registradas:',
-    ...item.evidence.map((entry) => `- ${entry.id}: ${entry.title}. ${entry.detail} Fuente: ${entry.source}. Confianza: ${entry.confidence}%.`),
+    'Alertas que motivaron el caso:',
+    ...item.alerts.map((alert) => `- ${alert.id} (${alert.severity}): ${alert.title}. ${alert.trigger} Relaciones: ${alert.relationIds.map(relationChip).join(' | ')}.`),
+    '',
+    'Evidencia registrada:',
+    ...item.evidence.map((entry) => `- ${entry.id}: ${entry.title}. ${entry.detail} Fuente: ${entry.source}. Confianza: ${entry.confidence}%. Relaciones: ${entry.relationIds.map(relationChip).join(' | ')}.`),
     '',
     'Nota: Una alerta orienta la revisión y no constituye una conclusión de fraude.',
   ].join('\n')
   const url = URL.createObjectURL(new Blob([report], { type: 'text/plain;charset=utf-8' }))
   const link = document.createElement('a')
   link.href = url
-  link.download = `expediente-${item.id.toLowerCase()}.txt`
+  link.download = `caso-${item.id.toLowerCase()}.txt`
   link.click()
   URL.revokeObjectURL(url)
-  showToast(`Expediente ${item.id} descargado`)
+  showToast(`Caso ${item.id} descargado`)
 }
 
 function triggerImport() {
@@ -392,7 +493,7 @@ async function handleImport(event: Event) {
       }
       const identifiers = parsed.map((row) => String(row.id))
       if (new Set(identifiers).size !== identifiers.length) throw new Error('Se encontraron identificadores duplicados.')
-      importMessage.value = `${parsed.length} registros JSON y sus identificadores validados localmente. La carga no modifica los casos de demostración.`
+      importMessage.value = `${parsed.length} registros JSON y sus identificadores validados localmente. La carga no modifica la red de demostración.`
     } else {
       const [header, ...rows] = content.split(/\r?\n/).filter(Boolean)
       const columns = parseCsvLine(header).map((item) => item.toLowerCase())
@@ -406,7 +507,7 @@ async function handleImport(event: Event) {
       if (malformed !== -1) throw new Error(`La fila ${malformed + 2} tiene columnas incompletas o datos requeridos vacíos.`)
       const identifiers = parsedRows.map((row) => row[idColumn].trim())
       if (new Set(identifiers).size !== identifiers.length) throw new Error('Se encontraron identificadores duplicados.')
-      importMessage.value = `${rows.length} filas CSV, campos requeridos e identificadores validados localmente. La carga no modifica los casos de demostración.`
+      importMessage.value = `${rows.length} filas CSV, campos requeridos e identificadores validados localmente. La carga no modifica la red de demostración.`
     }
     addAudit(`Archivo ${file.name} validado localmente`, 'system')
   } catch (error) {
@@ -417,8 +518,10 @@ async function handleImport(event: Event) {
 function resetDemoData() {
   cases.value = createDemoCases()
   selectedCaseId.value = 'R-2841'
-  currentView.value = 'scenarios'
-  activeGraphNode.value = ''
+  currentView.value = 'global'
+  globalCaseFilter.value = 'all'
+  closePanel()
+  activeAlertId.value = ''
   addAudit('Dataset sintético de demostración restaurado', 'system')
   showToast('Datos de demostración restaurados')
 }
@@ -439,17 +542,22 @@ function globalSearchKey(event: KeyboardEvent) {
 }
 
 watch(searchTerm, (value) => {
-  if (value.trim()) currentView.value = 'alerts'
+  if (value.trim()) currentView.value = 'cases'
 })
 
 onMounted(() => {
   window.addEventListener('keydown', globalSearchKey)
-  const saved = localStorage.getItem('trama-demo-cases')
+  const saved = localStorage.getItem('trama-cases-v2')
   if (saved) {
     try {
-      cases.value = JSON.parse(saved) as AlertCase[]
+      const parsed = JSON.parse(saved) as AlertCase[]
+      if (Array.isArray(parsed) && parsed.every((item) => item && typeof item.id === 'string' && Array.isArray(item.alerts))) {
+        cases.value = parsed
+      } else {
+        localStorage.removeItem('trama-cases-v2')
+      }
     } catch {
-      localStorage.removeItem('trama-demo-cases')
+      localStorage.removeItem('trama-cases-v2')
     }
   }
   const storedLog = localStorage.getItem('trama-audit')
@@ -482,7 +590,7 @@ onMounted(() => {
   }
 })
 
-watch(cases, (value) => localStorage.setItem('trama-demo-cases', JSON.stringify(value)), { deep: true })
+watch(cases, (value) => localStorage.setItem('trama-cases-v2', JSON.stringify(value)), { deep: true })
 watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(value)), { deep: true })
 </script>
 
@@ -499,12 +607,12 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           v-for="item in navItems"
           :key="item.id"
           class="top-tab"
-          :class="{ 'top-tab-active': currentView === item.id || (currentView === 'case' && item.id === 'alerts') }"
+          :class="{ 'top-tab-active': currentView === item.id || (currentView === 'case' && item.id === 'cases') }"
           @click="navigate(item.id)"
         >
           <component :is="item.icon" :size="16" :stroke-width="2" />
           <span>{{ item.label }}</span>
-          <span v-if="item.id === 'alerts' && awaitingReviewCases.length" class="tab-count">{{ awaitingReviewCases.length }}</span>
+          <span v-if="item.id === 'alerts' && allAlerts.length" class="tab-count">{{ allAlerts.length }}</span>
         </button>
       </nav>
 
@@ -514,8 +622,8 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           <input
             id="global-search"
             v-model="searchTerm"
-            placeholder="Buscar alertas o personas"
-            aria-label="Buscar alertas o personas"
+            placeholder="Buscar casos o personas"
+            aria-label="Buscar casos o personas"
             @focus="isSearchFocused = true"
             @blur="deferSearchBlur"
           />
@@ -528,7 +636,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
           </button>
           <div v-if="showNotifications" class="notification-popover">
             <div class="popover-heading"><strong>Actividad reciente</strong><button class="icon-button small" aria-label="Cerrar" @click="showNotifications = false"><X :size="14" /></button></div>
-            <button v-for="entry in auditLog.slice(0, 4)" :key="entry.id" class="notification-item" @click="showNotifications = false; navigate('alerts')">
+            <button v-for="entry in auditLog.slice(0, 4)" :key="entry.id" class="notification-item" @click="showNotifications = false; navigate('cases')">
               <span class="notification-mark" :class="`log-${entry.type}`"><Activity :size="13" /></span>
               <span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></span>
             </button>
@@ -540,164 +648,74 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
     </header>
 
     <main class="stage">
-      <section v-if="currentView === 'scenarios'" class="view">
+      <section v-if="currentView === 'global'" class="view">
         <div class="view-head">
           <div>
-            <div class="eyebrow"><span class="eyebrow-dot"></span> {{ todayLabel }}</div>
-            <h1>Redes de riesgo sobre un lienzo abierto</h1>
-            <p>Cada escenario abre directamente su red de relaciones. Los datos son sintéticos y las alertas orientan la revisión; no confirman fraude.</p>
+            <div class="eyebrow"><span class="eyebrow-dot"></span> VISTA GENERAL · DATOS SINTÉTICOS</div>
+            <h1>Red global de Caja Trujillo</h1>
+            <p>{{ entities.length }} entidades y {{ relations.length }} relaciones en una sola red compartida. Los {{ cases.length }} casos activos son subconjuntos de esta red: filtra, explora y selecciona cualquier entidad o relación.</p>
           </div>
-          <button class="button button-secondary" @click="showImport = true"><Upload :size="15" /> Cargar datos</button>
-        </div>
-
-        <div class="scenario-grid">
-          <article
-            v-for="scenario in scenarios"
-            :key="scenario.id"
-            class="scenario-card"
-            :class="`scenario-${scenario.kind}`"
-            tabindex="0"
-            role="button"
-            :aria-label="`Explorar relaciones del escenario ${scenario.title}`"
-            @click="openScenario(scenario.caseId)"
-            @keydown.enter="openScenario(scenario.caseId)"
-          >
-            <div class="scenario-kind">
-              <span class="kind-icon"><ShieldAlert v-if="scenario.kind === 'risk'" :size="14" /><AlertTriangle v-else-if="scenario.kind === 'ambiguous'" :size="14" /><UsersRound v-else :size="14" /></span>
-              <span>{{ scenario.kind === 'risk' ? 'SEÑAL DE RIESGO' : scenario.kind === 'ambiguous' ? 'CASO AMBIGUO' : 'VÍNCULO LEGÍTIMO' }}</span>
-            </div>
-            <h3>{{ scenario.title }}</h3>
-            <p>{{ scenario.story }}</p>
-            <div class="scenario-tags"><span v-for="tag in scenario.tags" :key="tag">{{ tag }}</span></div>
-            <div class="scenario-foot">
-              <span class="risk-pill" :class="riskClass(cases.find((item) => item.id === scenario.caseId)?.risk ?? 'Baja')">
-                {{ cases.find((item) => item.id === scenario.caseId)?.risk }}
-              </span>
-              <span class="scenario-score">{{ cases.find((item) => item.id === scenario.caseId)?.score }}<small>/100</small></span>
-              <span class="scenario-explore">Explorar red <ArrowRight :size="14" /></span>
-            </div>
-          </article>
-        </div>
-
-        <div class="metric-strip" aria-label="Indicadores de riesgo">
-          <div class="strip-item"><span>Alertas abiertas</span><strong>{{ openCases.length }}</strong><small>de {{ cases.length }} casos</small></div>
-          <div class="strip-item"><span>Prioridad alta</span><strong>{{ highPriorityCases.length }}</strong><small>atención prioritaria</small></div>
-          <div class="strip-item"><span>Evidencia verificable</span><strong>{{ Math.round(demoMetrics.verifiedEvidence * 100) }}<small>%</small></strong><small>con fuente y confianza</small></div>
-          <div class="strip-item"><span>Tiempo de investigación</span><strong>{{ demoMetrics.investigationMinutes }}<small> min</small></strong><small>estimado en demo</small></div>
-        </div>
-
-        <div class="home-lower">
-          <section class="activity-block">
-            <div class="block-head">
-              <h2>Actividad reciente</h2>
-              <button class="text-button" @click="navigate('alerts')">Abrir bandeja de alertas <ArrowRight :size="14" /></button>
-            </div>
-            <div class="activity-list">
-              <div v-for="entry in auditLog.slice(0, 4)" :key="entry.id" class="activity-row">
-                <span class="activity-icon" :class="`log-${entry.type}`"><Check v-if="entry.type === 'decision'" :size="14" /><Settings2 v-else-if="entry.type === 'config'" :size="14" /><Activity v-else :size="14" /></span>
-                <strong>{{ entry.text }}</strong>
-                <small>{{ entry.time }}</small>
+          <div class="global-controls">
+            <label class="select-control">
+              <FolderKanban :size="14" />
+              <select v-model="globalCaseFilter" aria-label="Filtrar por caso">
+                <option value="all">Toda la red</option>
+                <option v-for="item in cases" :key="item.id" :value="item.id">{{ item.id }} · {{ item.pattern }}</option>
+              </select>
+              <ChevronDown :size="13" />
+            </label>
+            <div class="entity-search">
+              <Search :size="14" />
+              <input v-model="entityQuery" placeholder="Buscar entidad" aria-label="Buscar entidad en la red" />
+              <div v-if="entitySearchResults.length" class="entity-results">
+                <button v-for="entity in entitySearchResults" :key="entity.id" @click="openEntity(entity.id); entityQuery = ''">
+                  <component :is="entityIcons[entity.type]" :size="14" />
+                  <span>{{ entity.label }}</span>
+                  <small>{{ entityTypeLabels[entity.type] }}</small>
+                </button>
               </div>
             </div>
-          </section>
+          </div>
         </div>
-        <p class="page-footnote"><Shield :size="13" /> Prototipo demostrativo. Las métricas se miden sobre escenarios simulados y no representan resultados históricos de Caja Trujillo.</p>
+
+        <div v-if="filterCase" class="filter-banner">
+          <component :is="severityIcon(filterCase.risk)" :size="15" />
+          <span>Mostrando el subconjunto del caso <strong>{{ filterCase.id }}</strong> · {{ filterCase.pattern }} · {{ filterCase.entityIds.length }} entidades · {{ filterCase.relationIds.length }} relaciones</span>
+          <button class="text-button" @click="globalCaseFilter = 'all'">Ver toda la red <ArrowRight :size="13" /></button>
+        </div>
+
+        <div class="global-canvas-wrap">
+          <GraphCanvas
+            :entities="entities"
+            :relations="relations"
+            :selected-entity-id="panelEntityId || null"
+            :selected-relation-id="panelRelationId || null"
+            :highlight-entity-ids="highlightEntityIds"
+            :highlight-relation-ids="highlightRelationIds"
+            @select-entity="onCanvasEntity"
+            @select-relation="onCanvasRelation"
+          />
+          <DetailPanel
+            v-if="detail"
+            class="global-detail"
+            :mode="detail.mode"
+            :entity-detail="detail.mode === 'entity' ? detail.data : null"
+            :relation-detail="detail.mode === 'relation' ? detail.data : null"
+            @close="closePanel"
+            @open-entity="openEntity"
+            @open-case="openCaseById"
+            @select-relation="openRelation"
+          />
+        </div>
+        <p class="page-footnote"><Shield :size="13" /> Arrastra el lienzo para desplazarte, usa la rueda para acercar y arrastra los nodos para reorganizar. Una relación es una señal para investigar, no una prueba de fraude.</p>
       </section>
 
-      <section v-else-if="currentView === 'explorer'" class="view view-explorer">
-        <div class="explorer-head">
-          <div class="explorer-title">
-            <h1>{{ selectedScenario?.title ?? selectedCase?.applicant }}</h1>
-            <p>Selecciona entidades para destacar vínculos; las coincidencias dudosas nunca se fusionan automáticamente.</p>
-          </div>
-          <div class="explorer-controls">
-            <label class="select-control"><FileSearch :size="14" /><select v-model="selectedCaseId" aria-label="Seleccionar caso"><option v-for="item in cases" :key="item.id" :value="item.id">{{ item.id }} · {{ item.applicant }}</option></select><ChevronDown :size="13" /></label>
-            <span class="risk-pill" :class="riskClass(selectedCase?.risk ?? 'Baja')">{{ selectedCase?.risk }} · {{ selectedCase?.score }}/100</span>
-            <button class="button button-secondary" @click="openCase(selectedCase)"><FileSearch :size="14" /> Abrir expediente</button>
-            <button class="icon-button" :class="{ 'panel-toggled': !explorerPanelOpen }" :aria-label="explorerPanelOpen ? 'Ocultar panel de entidades' : 'Mostrar panel de entidades'" @click="explorerPanelOpen = !explorerPanelOpen"><PanelRight :size="16" /></button>
-          </div>
-        </div>
-
-        <div class="explorer-canvas">
-          <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" role="img" :aria-label="`Grafo de relaciones del expediente ${selectedCase?.id}`">
-            <g class="graph-edges">
-              <line
-                v-for="edge in graph.edges"
-                :key="`${edge.from}-${edge.to}`"
-                :x1="graph.nodes.find((node) => node.id === edge.from)?.x"
-                :y1="graph.nodes.find((node) => node.id === edge.from)?.y"
-                :x2="graph.nodes.find((node) => node.id === edge.to)?.x"
-                :y2="graph.nodes.find((node) => node.id === edge.to)?.y"
-                :class="{ 'edge-active': activeGraphNode === edge.from || activeGraphNode === edge.to }"
-              />
-            </g>
-            <g
-              v-for="node in graph.nodes"
-              :key="node.id"
-              class="graph-node"
-              :class="{ 'graph-node-selected': activeGraphNode === node.id }"
-              role="button"
-              tabindex="0"
-              :aria-label="`${node.label}, ${node.type}`"
-              @click="activeGraphNode = activeGraphNode === node.id ? '' : node.id"
-              @keydown.enter="activeGraphNode = activeGraphNode === node.id ? '' : node.id"
-            >
-              <circle :cx="node.x" :cy="node.y" :r="node.type === 'person' ? 4 : 3.4" :fill="nodeColor(node)" />
-              <circle :cx="node.x" :cy="node.y" :r="node.type === 'person' ? 5.8 : 5.2" class="graph-node-ring" />
-              <text :x="node.x" :y="node.y + (node.y < 45 ? -7 : 9)" text-anchor="middle">{{ node.label }}</text>
-            </g>
-          </svg>
-
-          <div v-if="graphNode" class="graph-selection">
-            <span class="selection-dot" :style="{ background: nodeColor(graphNode) }"></span>
-            <strong>{{ graphNode.label }}</strong>
-            <small>{{ graphNode.type }}</small>
-            <button class="icon-button small" aria-label="Quitar selección" @click="activeGraphNode = ''"><X :size="13" /></button>
-          </div>
-
-          <div class="explorer-legend">
-            <span><i class="legend-person"></i>Persona</span>
-            <span><i class="legend-application"></i>Solicitud</span>
-            <span><i class="legend-contact"></i>Contacto</span>
-            <span><i class="legend-address"></i>Dirección</span>
-          </div>
-
-          <aside v-if="explorerPanelOpen" class="explorer-panel">
-            <div class="panel-head">
-              <h2>Entidades y evidencia</h2>
-              <button class="icon-button small" aria-label="Ocultar panel" @click="explorerPanelOpen = false"><X :size="14" /></button>
-            </div>
-            <div class="entity-rows">
-              <button
-                v-for="node in graph.nodes"
-                :key="node.id"
-                class="entity-row"
-                :class="{ 'entity-selected': activeGraphNode === node.id }"
-                @click="activeGraphNode = activeGraphNode === node.id ? '' : node.id"
-              >
-                <span class="entity-dot" :style="{ background: nodeColor(node) }"></span>
-                <span class="entity-name"><strong>{{ node.label }}</strong><small>{{ node.type }}</small></span>
-              </button>
-            </div>
-            <div class="mini-evidence">
-              <span class="mini-evidence-label">EVIDENCIA DEL CASO</span>
-              <button v-for="entry in selectedCase?.evidence" :key="entry.id" class="mini-evidence-row" @click="openCase(selectedCase)">
-                <span class="evidence-id">{{ entry.id }}</span>
-                <strong>{{ entry.title }}</strong>
-                <small>{{ entry.confidence }}%</small>
-              </button>
-            </div>
-          </aside>
-        </div>
-        <p class="page-footnote"><Shield :size="13" /> Grafo local con relaciones sintéticas y confianza explícita. Una coincidencia no demuestra una conducta indebida.</p>
-      </section>
-
-      <section v-else-if="currentView === 'alerts'" class="view">
+      <section v-else-if="currentView === 'cases'" class="view">
         <div class="view-head">
           <div>
             <div class="eyebrow"><span class="eyebrow-dot"></span> COLA DE INVESTIGACIÓN</div>
-            <h1>Alertas</h1>
-            <p>Revisa las señales, contrasta el contexto y registra una decisión.</p>
+            <h1>Casos</h1>
+            <p>Cada caso es un subconjunto de la red global con alertas priorizadas. Abre un caso para revisar su grafo, evidencia y decisiones en una sola pantalla.</p>
           </div>
           <button class="button button-secondary" @click="showImport = true"><Upload :size="15" /> Cargar datos</button>
         </div>
@@ -712,17 +730,18 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
 
         <div class="case-table-wrap">
           <table class="case-table">
-            <thead><tr><th>Solicitante / expediente</th><th>Patrón detectado</th><th>Zona</th><th>Prioridad</th><th>Estado</th><th aria-label="Abrir caso"></th></tr></thead>
+            <thead><tr><th>Caso</th><th>Solicitante</th><th>Patrón detectado</th><th>Detectada</th><th>Prioridad</th><th>Estado</th><th aria-label="Abrir caso"></th></tr></thead>
             <tbody>
-              <tr v-for="item in filteredCases" :key="item.id" @click="openCase(item)">
-                <td><span class="table-person"><span class="person-dot" :class="riskClass(item.risk)"><UserRound :size="16" /></span><span><strong>{{ item.applicant }}</strong><small>{{ item.id }} · {{ item.created }}</small></span></span></td>
-                <td><span class="pattern-title">{{ item.type }}</span><small class="pattern-sub">{{ item.connections }} relaciones</small></td>
-                <td>{{ item.district }}</td>
+              <tr v-for="item in filteredCases" :key="item.id" @click="openCaseDetail(item, item.alerts[0]?.id ?? '')">
+                <td><span class="case-id">{{ item.id }}</span></td>
+                <td><span class="table-person"><span class="person-dot" :class="riskClass(item.risk)"><component :is="entityIcons.persona" :size="16" /></span><span><strong>{{ casePersonLabel(item) }}</strong><small>{{ caseDistrict(item) }}</small></span></span></td>
+                <td><span class="pattern-title">{{ item.pattern }}</span><small class="pattern-sub">{{ item.alerts.length }} alertas · {{ item.relationIds.length }} relaciones</small></td>
+                <td><span class="cell-time"><Clock3 :size="13" /> {{ formatDateTime(caseDetectedAt(item)) }}</span></td>
                 <td><span class="risk-score"><strong>{{ item.score }}</strong><span class="risk-pill" :class="riskClass(item.risk)">{{ item.risk }}</span></span></td>
                 <td><span class="status-pill" :class="statusClass(item.status)"><span></span>{{ item.status }}</span></td>
                 <td><ChevronDown :size="16" class="row-chevron" /></td>
               </tr>
-              <tr v-if="filteredCases.length === 0"><td colspan="6" class="empty-table"><FileSearch :size="22" /><strong>No hay alertas que coincidan</strong><span>Prueba con otro nombre o cambia los filtros.</span></td></tr>
+              <tr v-if="filteredCases.length === 0"><td colspan="7" class="empty-table"><FileSearch :size="22" /><strong>No hay casos que coincidan</strong><span>Prueba con otro nombre o cambia los filtros.</span></td></tr>
             </tbody>
           </table>
         </div>
@@ -730,18 +749,20 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
       </section>
 
       <section v-else-if="currentView === 'case'" class="view view-case">
-        <div class="view-head case-head">
-          <div>
-            <button class="back-link" @click="navigate('alerts')"><ChevronLeft :size="15" /> Alertas</button>
-            <div class="case-title-line">
-              <h1>{{ selectedCase?.applicant }}</h1>
-              <span class="status-pill" :class="statusClass(selectedCase?.status ?? 'Pendiente')"><span></span>{{ selectedCase?.status }}</span>
-            </div>
-            <p class="case-sub">{{ selectedCase?.id }} · {{ selectedCase?.product }} · {{ selectedCase?.district }} · detectada {{ selectedCase?.created }}</p>
-          </div>
+        <div class="case-topbar">
+          <button class="back-link" @click="navigate('cases')"><ChevronLeft :size="15" /> Casos</button>
+          <span class="case-topbar-person">
+            <span class="person-dot" :class="riskClass(selectedCase?.risk ?? 'Baja')"><component :is="entityIcons.persona" :size="18" /></span>
+            <span class="case-topbar-copy">
+              <strong>{{ casePersonLabel(selectedCase) }}</strong>
+              <small><span class="mono">{{ selectedCase?.id }}</span> · {{ selectedCase?.product }} · {{ caseDistrict(selectedCase) }} · <Clock3 :size="12" /> detectada {{ formatDateTime(caseDetectedAt(selectedCase)) }}</small>
+            </span>
+          </span>
+          <span class="status-pill" :class="statusClass(selectedCase?.status ?? 'Pendiente')"><span></span>{{ selectedCase?.status }}</span>
           <div class="head-actions">
+            <button class="button button-secondary" @click="viewCaseInGlobal(selectedCase)"><Network :size="15" /> Ver en red global</button>
             <button class="button button-secondary" @click="downloadReport"><Download :size="15" /> Exportar</button>
-            <button class="icon-button" aria-label="Más acciones" @click="showToast('Expediente sintético · las acciones quedan registradas en el historial')"><MoreHorizontal :size="17" /></button>
+            <button class="icon-button" aria-label="Más acciones" @click="showToast('Caso sintético · las acciones quedan registradas en el historial')"><MoreHorizontal :size="17" /></button>
           </div>
         </div>
 
@@ -750,73 +771,111 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             <span class="score-gauge" :class="riskClass(selectedCase?.risk ?? 'Baja')"><strong>{{ selectedCase?.score }}</strong><small>/100</small></span>
             <span class="score-copy"><strong>Prioridad de investigación</strong><small>Señal para revisión humana, no probabilidad de fraude.</small></span>
           </div>
-          <span class="risk-pill" :class="riskClass(selectedCase?.risk ?? 'Baja')">{{ selectedCase?.risk }} prioridad</span>
+          <div class="score-side">
+            <span class="risk-pill" :class="riskClass(selectedCase?.risk ?? 'Baja')">{{ selectedCase?.risk }} prioridad</span>
+            <span class="mono-tag">{{ selectedCase?.alerts.length }} alertas · {{ selectedCase?.evidence.length }} evidencias</span>
+          </div>
         </div>
 
-        <div class="case-grid">
-          <div class="case-main">
-            <section class="panel">
+        <div class="case-layout">
+          <div class="case-graph">
+            <div class="panel graph-panel">
               <div class="panel-head">
-                <div><h2>Conexiones del expediente</h2><p>{{ graph.nodes.length }} entidades · {{ graph.edges.length }} relaciones</p></div>
-                <button class="button button-tertiary" @click="openScenario(selectedCase?.id ?? 'R-2841')"><Network :size="14" /> Lienzo completo</button>
+                <div><h2>Red del caso</h2><p>{{ caseEntities.length }} entidades · {{ caseRelations.length }} relaciones · {{ casePersonLabel(selectedCase) }} como entidad central</p></div>
               </div>
-              <div class="graph-canvas-compact">
-                <svg viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet" role="img" :aria-label="`Grafo del expediente ${selectedCase?.id}`">
-                  <g class="graph-edges">
-                    <line
-                      v-for="edge in graph.edges"
-                      :key="`${edge.from}-${edge.to}`"
-                      :x1="graph.nodes.find((node) => node.id === edge.from)?.x"
-                      :y1="graph.nodes.find((node) => node.id === edge.from)?.y"
-                      :x2="graph.nodes.find((node) => node.id === edge.to)?.x"
-                      :y2="graph.nodes.find((node) => node.id === edge.to)?.y"
-                      :class="{ 'edge-active': activeGraphNode === edge.from || activeGraphNode === edge.to }"
-                    />
-                  </g>
-                  <g
-                    v-for="node in graph.nodes"
-                    :key="node.id"
-                    class="graph-node"
-                    :class="{ 'graph-node-selected': activeGraphNode === node.id }"
-                    role="button"
-                    tabindex="0"
-                    :aria-label="`${node.label}, ${node.type}`"
-                    @click="activeGraphNode = activeGraphNode === node.id ? '' : node.id"
-                    @keydown.enter="activeGraphNode = activeGraphNode === node.id ? '' : node.id"
-                  >
-                    <circle :cx="node.x" :cy="node.y" :r="node.type === 'person' ? 4 : 3.4" :fill="nodeColor(node)" />
-                    <circle :cx="node.x" :cy="node.y" :r="node.type === 'person' ? 5.8 : 5.2" class="graph-node-ring" />
-                    <text :x="node.x" :y="node.y + (node.y < 45 ? -7 : 9)" text-anchor="middle">{{ node.label }}</text>
-                  </g>
-                </svg>
-                <div v-if="graphNode" class="graph-selection"><span class="selection-dot" :style="{ background: nodeColor(graphNode) }"></span><strong>{{ graphNode.label }}</strong><small>{{ graphNode.type }}</small><button class="icon-button small" aria-label="Quitar selección" @click="activeGraphNode = ''"><X :size="13" /></button></div>
-                <div class="explorer-legend"><span><i class="legend-person"></i>Persona</span><span><i class="legend-application"></i>Solicitud</span><span><i class="legend-contact"></i>Contacto</span><span><i class="legend-address"></i>Dirección</span></div>
+              <GraphCanvas
+                class="case-canvas"
+                :entities="caseEntities"
+                :relations="caseRelations"
+                :selected-entity-id="panelEntityId || null"
+                :selected-relation-id="panelRelationId || null"
+                @select-entity="onCanvasEntity"
+                @select-relation="onCanvasRelation"
+              />
+              <div class="graph-caption"><Fingerprint :size="14" /> Arrastra los nodos para reorganizar, rueda para zoom y clic en una entidad o relación para ver su detalle en el panel lateral.</div>
+            </div>
+          </div>
+
+          <div class="case-info">
+            <DetailPanel
+              v-if="detail"
+              class="case-detail-panel"
+              :mode="detail.mode"
+              :entity-detail="detail.mode === 'entity' ? detail.data : null"
+              :relation-detail="detail.mode === 'relation' ? detail.data : null"
+              @close="closePanel"
+              @open-entity="openEntity"
+              @open-case="openCaseById"
+              @select-relation="openRelation"
+            />
+
+            <section class="panel">
+              <div class="panel-head"><div><h2>Alertas que motivaron el caso</h2><p>Cada alerta indica las relaciones y evidencias que la generaron</p></div><span class="mono-tag">{{ selectedCase?.alerts.length }}</span></div>
+              <div class="case-alerts">
+                <article
+                  v-for="alert in selectedCase?.alerts"
+                  :key="alert.id"
+                  class="case-alert"
+                  :class="{ 'case-alert-active': alert.id === activeAlertId }"
+                >
+                  <div class="case-alert-top">
+                    <span class="alert-severity" :class="riskClass(alert.severity)"><component :is="severityIcon(alert.severity)" :size="15" /></span>
+                    <strong>{{ alert.title }}</strong>
+                    <span class="risk-pill" :class="riskClass(alert.severity)">{{ alert.severity }}</span>
+                  </div>
+                  <p class="case-alert-trigger">{{ alert.trigger }}</p>
+                  <div class="case-alert-meta">
+                    <span><Clock3 :size="13" /> {{ formatDateTime(alert.detectedAt) }}</span>
+                    <span class="mono-tag">{{ alert.id }}</span>
+                  </div>
+                  <div class="chip-row">
+                    <span class="chip-row-label">GENERADA POR</span>
+                    <button v-for="relationId in alert.relationIds" :key="relationId" class="relation-chip" @click="openRelation(relationId)">
+                      <component :is="evidenceIcon('network')" :size="12" /> {{ relationChip(relationId) }}
+                    </button>
+                  </div>
+                  <div class="chip-row">
+                    <span class="chip-row-label">EVIDENCIA</span>
+                    <span v-for="evidenceId in alert.evidenceIds" :key="evidenceId" class="evidence-chip">{{ evidenceId }}</span>
+                  </div>
+                </article>
               </div>
-              <div class="graph-caption"><Fingerprint :size="14" /><span>Selecciona un nodo para revisar la entidad. El nivel de confianza indica la calidad del vínculo.</span></div>
             </section>
 
             <section class="panel">
-              <div class="panel-head evidence-head">
-                <div><h2>Evidencia que explica la alerta</h2><p>Datos trazables, fuentes y confianza del vínculo</p></div>
-                <span class="mono-tag">{{ selectedCase?.evidence.length }} evidencias</span>
-              </div>
+              <div class="panel-head"><div><h2>Evidencia del caso</h2><p>Datos trazables con fuente, confianza y relaciones implicadas</p></div><span class="mono-tag">{{ selectedCase?.evidence.length }}</span></div>
               <div class="evidence-list">
                 <article v-for="entry in selectedCase?.evidence" :key="entry.id" class="evidence-item">
-                  <div class="evidence-marker" :class="`evidence-${entry.type}`">
-                    <Network v-if="entry.type === 'network'" :size="16" /><Activity v-else-if="entry.type === 'behavior'" :size="16" /><ShieldAlert v-else-if="entry.type === 'rule'" :size="16" /><UsersRound v-else :size="16" />
-                  </div>
+                  <div class="evidence-marker" :class="`evidence-${entry.kind}`"><component :is="evidenceIcon(entry.kind)" :size="16" /></div>
                   <div class="evidence-content">
                     <div class="evidence-title-line"><strong>{{ entry.title }}</strong><span class="evidence-id">{{ entry.id }}</span></div>
                     <p>{{ entry.detail }}</p>
-                    <div class="evidence-meta"><span><Database :size="13" /> {{ entry.source }}</span><span><Clock3 :size="13" /> {{ entry.age }}</span></div>
+                    <div class="evidence-meta">
+                      <span><Database :size="13" /> {{ entry.source }}</span>
+                      <span><Clock3 :size="13" /> {{ formatDateTime(entry.at) }}</span>
+                    </div>
+                    <div v-if="entry.relationIds.length" class="chip-row">
+                      <span class="chip-row-label">RELACIONES</span>
+                      <button v-for="relationId in entry.relationIds" :key="relationId" class="relation-chip" @click="openRelation(relationId)">
+                        <component :is="evidenceIcon('network')" :size="12" /> {{ relationChip(relationId) }}
+                      </button>
+                    </div>
                   </div>
                   <div class="confidence"><strong>{{ entry.confidence }}<small>%</small></strong><span>confianza</span></div>
                 </article>
               </div>
             </section>
-          </div>
 
-          <div class="case-aside">
+            <section class="panel">
+              <div class="panel-head"><div><h2>Línea de tiempo del caso</h2><p>Secuencia de eventos en orden descendente</p></div></div>
+              <div class="case-timeline">
+                <div v-for="(eventItem, index) in [...(selectedCase?.timeline ?? [])].sort((a, b) => b.at.localeCompare(a.at))" :key="index" class="timeline-event">
+                  <span class="timeline-time"><Clock3 :size="13" /> {{ formatDateTime(eventItem.at) }}</span>
+                  <strong>{{ eventItem.label }}</strong>
+                </div>
+              </div>
+            </section>
+
             <section class="panel">
               <div class="panel-head"><div><h2>Factores de prioridad</h2><p>Configuración demostrativa v{{ configVersion }}</p></div><button class="icon-button small" aria-label="Información de factores" @click="showToast('Puntaje de priorización configurable; no equivale a probabilidad de culpabilidad.')"><CircleHelp :size="15" /></button></div>
               <div class="factor-list">
@@ -825,7 +884,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
                   { label: 'Estructura de red', value: Math.max(20, (selectedCase?.score ?? 0) - 9), weight: `${weights.estructura}%`, color: 'amber' },
                   { label: 'Comportamiento', value: Math.max(18, (selectedCase?.score ?? 0) - 4), weight: `${weights.comportamiento}%`, color: 'purple' },
                   { label: 'Consistencia de evidencia', value: selectedCase?.evidence[0]?.confidence ?? 60, weight: `${weights.evidencia}%`, color: 'green' },
-                  { label: 'Reglas de riesgo', value: selectedCase?.evidence.some((entry) => entry.type === 'rule') ? 88 : Math.max(16, (selectedCase?.score ?? 0) - 16), weight: `${weights.reglas}%`, color: 'blue' },
+                  { label: 'Reglas de riesgo', value: selectedCase?.evidence.some((entry) => entry.kind === 'rule') ? 88 : Math.max(16, (selectedCase?.score ?? 0) - 16), weight: `${weights.reglas}%`, color: 'blue' },
                 ]" :key="factor.label" class="factor-row">
                   <div class="factor-label"><span>{{ factor.label }}</span><span class="mono-tag">{{ factor.weight }}</span></div>
                   <div class="factor-meter"><span :class="`meter-${factor.color}`" :style="{ width: `${factor.value}%` }"></span></div>
@@ -841,7 +900,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
               </div>
               <div v-if="aiSummary" class="ai-summary">
                 <p>{{ aiSummary }}</p>
-                <div class="citation-note"><FileCheck2 :size="13" /> Contrasta las referencias con las evidencias del expediente antes de actuar.</div>
+                <div class="citation-note"><FileCheck2 :size="13" /> Contrasta las referencias con las evidencias del caso antes de actuar.</div>
                 <small v-if="aiModel" class="ai-model">Modelo: {{ aiModel }}</small>
               </div>
               <div v-else class="assistant-empty"><p>Prepara un resumen breve a partir de la evidencia registrada y sus fuentes.</p><span>Sin acceso al modelo, se usa una explicación local determinista.</span></div>
@@ -852,25 +911,64 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
             </section>
 
             <section class="panel">
-              <div class="panel-head"><div><h2>Revisión del especialista</h2><p>La decisión final siempre es humana</p></div><UserRound :size="17" class="muted-icon" /></div>
+              <div class="panel-head"><div><h2>Revisión del especialista</h2><p>La decisión final siempre es humana</p></div></div>
               <div class="decision-callout"><Shield :size="15" /><span>Las relaciones son señales para investigar, no conclusiones de fraude.</span></div>
               <div class="decision-actions">
-                <button class="button button-secondary" @click="decide('Relevante', 'marcada como relevante')"><Check :size="15" /> Marcar relevante</button>
+                <button class="button button-secondary" @click="decide('Relevante', 'marcado como relevante')"><Check :size="15" /> Marcar relevante</button>
                 <button class="button button-secondary" @click="decide('En revisión', 'información adicional solicitada')"><FileSearch :size="15" /> Solicitar información</button>
-                <button class="button button-secondary" @click="decide('Escalada', 'escalada para revisión')"><ArrowUpRight :size="15" /> Escalar</button>
-                <button class="button button-quiet" @click="decide('Descartada', 'descartada por el especialista')"><X :size="15" /> Descartar alerta</button>
+                <button class="button button-secondary" @click="decide('Escalada', 'escalado para revisión')"><ArrowUpRight :size="15" /> Escalar</button>
+                <button class="button button-quiet" @click="decide('Descartada', 'descartado por el especialista')"><X :size="15" /> Descartar</button>
               </div>
             </section>
 
             <section class="panel">
               <div class="panel-head"><div><h2>Historial de revisión</h2><p>Acciones registradas en esta demostración</p></div><span class="mono-tag">{{ auditLog.filter((entry) => entry.text.includes(selectedCase?.id ?? '')).length }} eventos</span></div>
               <div class="case-history-list">
-                <div v-for="entry in auditLog.filter((item) => item.text.includes(selectedCase?.id ?? '')).slice(0, 4)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
-                <div v-if="!auditLog.some((entry) => entry.text.includes(selectedCase?.id ?? ''))" class="history-empty">Aún no hay decisiones registradas para este expediente.</div>
+                <div v-for="entry in auditLog.filter((item) => item.text.includes(selectedCase?.id ?? '')).slice(0, 5)" :key="entry.id" class="case-history-entry"><span class="history-dot" :class="`log-${entry.type}`"></span><strong>{{ entry.text }}</strong><small>{{ entry.time }}</small></div>
+                <div v-if="!auditLog.some((entry) => entry.text.includes(selectedCase?.id ?? ''))" class="history-empty">Aún no hay decisiones registradas para este caso.</div>
               </div>
             </section>
           </div>
         </div>
+      </section>
+
+      <section v-else-if="currentView === 'alerts'" class="view">
+        <div class="view-head">
+          <div>
+            <div class="eyebrow"><span class="eyebrow-dot"></span> DETECCIÓN AUTOMÁTICA SOBRE LA RED</div>
+            <h1>Alertas</h1>
+            <p>Se generan cuando el motor detecta relaciones, patrones o comportamientos sospechosos entre entidades. Cada alerta muestra las conexiones que la motivaron.</p>
+          </div>
+          <span class="version-badge"><ShieldAlert :size="14" /> {{ allAlerts.length }} alertas activas</span>
+        </div>
+
+        <div class="alert-feed">
+          <article v-for="alert in allAlerts" :key="alert.id" class="alert-row" @click="openCaseById(alert.caseId, alert.id)">
+            <span class="alert-severity" :class="riskClass(alert.severity)"><component :is="severityIcon(alert.severity)" :size="17" /></span>
+            <div class="alert-row-body">
+              <div class="alert-row-top">
+                <strong>{{ alert.title }}</strong>
+                <span class="risk-pill" :class="riskClass(alert.severity)">{{ alert.severity }}</span>
+                <span class="status-pill" :class="statusClass(alert.caseStatus)"><span></span>{{ alert.caseStatus }}</span>
+              </div>
+              <p>{{ alert.trigger }}</p>
+              <div class="alert-row-meta">
+                <span class="alert-case-chip">{{ alert.caseId }} · {{ alert.casePattern }}</span>
+                <span class="cell-time"><Clock3 :size="13" /> {{ formatDateTime(alert.detectedAt) }}</span>
+                <span class="mono-tag">{{ alert.id }} · {{ alert.evidenceIds.length }} {{ alert.evidenceIds.length === 1 ? 'evidencia' : 'evidencias' }}</span>
+              </div>
+              <div class="chip-row">
+                <span class="chip-row-label">GENERADA POR</span>
+                <button v-for="relationId in alert.relationIds.slice(0, 3)" :key="relationId" class="relation-chip" @click.stop="openRelation(relationId)">
+                  <component :is="evidenceIcon('network')" :size="12" /> {{ relationChip(relationId) }}
+                </button>
+                <span v-if="alert.relationIds.length > 3" class="mono-tag">+{{ alert.relationIds.length - 3 }}</span>
+              </div>
+            </div>
+            <ChevronDown :size="16" class="row-chevron" />
+          </article>
+        </div>
+        <p class="page-footnote"><Shield :size="13" /> Una alerta orienta la prevención y la investigación; nunca aprueba, rechaza ni determina culpabilidad.</p>
       </section>
 
       <section v-else-if="currentView === 'validation'" class="view">
@@ -891,22 +989,22 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
         </div>
 
         <section class="panel contrast-panel">
-          <div class="panel-head"><div><h2>Casos parecidos, decisiones distintas</h2><p>El contexto ayuda a reducir alertas basadas solo en coincidencias.</p></div><span class="mono-tag"><Fingerprint :size="13" /> PRUEBA CONTRASTIVA</span></div>
+          <div class="panel-head"><div><h2>Casos parecidos, decisiones distintas</h2><p>El contexto ayuda a reducir alertas basadas solo en coincidencias.</p></div><span class="mono-tag">PRUEBA CONTRASTIVA</span></div>
           <div class="contrast-cases">
             <article class="contrast-case contrast-alert">
               <div class="contrast-top"><span class="contrast-icon"><ShieldAlert :size="17" /></span><span class="status-pill status-pending"><span></span>Revisar</span></div>
               <h3>Dispositivo compartido, alta recurrencia</h3>
-              <p>Cuatro solicitudes usan el mismo dispositivo en 36 horas y comparten un contacto no declarado.</p>
-              <div class="contrast-tags"><span>4 solicitudes</span><span>36 h</span><span>2 señales adicionales</span></div>
-              <button class="contrast-open" @click="openCaseById('R-2841')">Ver evidencia del caso <ArrowRight :size="14" /></button>
+              <p>Tres solicitudes usan el mismo dispositivo en 22 horas y comparten un contacto no declarado.</p>
+              <div class="contrast-tags"><span>3 solicitudes</span><span>22 h</span><span>contacto no declarado</span></div>
+              <button class="contrast-open" @click="openCaseById('R-2841')">Ver el caso y su red <ArrowRight :size="14" /></button>
             </article>
             <div class="contrast-divider"><span>VS</span></div>
             <article class="contrast-case contrast-legitimate">
               <div class="contrast-top"><span class="contrast-icon contrast-icon-green"><UsersRound :size="17" /></span><span class="status-pill status-relevant"><span></span>Vínculo contextualizado</span></div>
               <h3>Dirección compartida, vínculo declarado</h3>
               <p>Dos solicitudes comparten domicilio, declaran parentesco y usan dispositivos distintos.</p>
-              <div class="contrast-tags"><span>Vínculo declarado</span><span>Dispositivos distintos</span><span>4 meses</span></div>
-              <button class="contrast-open" @click="openCaseById('R-2836')">Ver evidencia del caso <ArrowRight :size="14" /></button>
+              <div class="contrast-tags"><span>Vínculo declarado</span><span>Dispositivos distintos</span><span>30 h de separación</span></div>
+              <button class="contrast-open" @click="openCaseById('R-2836')">Ver el caso y su red <ArrowRight :size="14" /></button>
             </article>
           </div>
         </section>
@@ -1019,7 +1117,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
       <button
         v-for="item in navItems.filter((entry) => entry.id !== 'settings').slice(0, 4)"
         :key="item.id"
-        :class="{ 'mobile-tab-active': currentView === item.id || (currentView === 'case' && item.id === 'alerts') }"
+        :class="{ 'mobile-tab-active': currentView === item.id || (currentView === 'case' && item.id === 'cases') }"
         @click="navigate(item.id)"
       >
         <component :is="item.icon" :size="20" :stroke-width="1.9" /><span>{{ item.label }}</span>
@@ -1031,7 +1129,7 @@ watch(auditLog, (value) => localStorage.setItem('trama-audit', JSON.stringify(va
       <section class="import-modal" role="dialog" aria-modal="true" aria-labelledby="import-title">
         <div class="modal-heading"><div class="modal-icon"><Upload :size="18" /></div><button class="icon-button" aria-label="Cerrar ventana" @click="showImport = false"><X :size="17" /></button></div>
         <h2 id="import-title">Validar datos locales</h2>
-        <p>Selecciona un CSV o JSON para revisar su estructura. El archivo no se envía a ningún servicio externo ni cambia el dataset de demostración.</p>
+        <p>Selecciona un CSV o JSON para revisar su estructura. El archivo no se envía a ningún servicio externo ni cambia la red de demostración.</p>
         <div class="import-dropzone"><Database :size="22" /><strong>CSV o JSON</strong><span>Se procesa únicamente en este navegador</span><button class="button button-secondary" @click="triggerImport"><Upload :size="14" /> Seleccionar archivo</button></div>
         <div v-if="importMessage" class="import-result" :class="{ 'import-error': /faltan|no compatible|error|debe|duplicad|comillas|vacíos/i.test(importMessage) }"><Check v-if="!/faltan|no compatible|error|debe|duplicad|comillas|vacíos/i.test(importMessage)" :size="14" /><AlertTriangle v-else :size="14" />{{ importMessage }}</div>
         <div class="modal-footer"><span><Shield :size="13" /> No se utilizan datos reales de clientes</span><button class="button button-primary" @click="showImport = false">Listo</button></div>

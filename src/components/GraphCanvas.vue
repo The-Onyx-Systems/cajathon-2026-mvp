@@ -1,0 +1,262 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { Maximize2, Minus, Plus } from '@lucide/vue'
+import { entityIcons } from '../icons'
+import type { EntityType } from '../data'
+
+export interface CanvasEntity {
+  id: string
+  type: EntityType
+  label: string
+  x: number
+  y: number
+}
+
+export interface CanvasRelation {
+  id: string
+  from: string
+  to: string
+  type: string
+  direction: 'saliente' | 'bidireccional'
+  confidence: number
+}
+
+interface DragState {
+  kind: 'pan' | 'node' | 'relation'
+  id?: string
+  startClientX: number
+  startClientY: number
+  originX: number
+  originY: number
+  moved: boolean
+}
+
+const props = withDefaults(defineProps<{
+  entities: CanvasEntity[]
+  relations: CanvasRelation[]
+  selectedEntityId?: string | null
+  selectedRelationId?: string | null
+  highlightEntityIds?: string[] | null
+  highlightRelationIds?: string[] | null
+}>(), {
+  selectedEntityId: null,
+  selectedRelationId: null,
+  highlightEntityIds: null,
+  highlightRelationIds: null,
+})
+
+const emit = defineEmits<{
+  (event: 'select-entity', id: string): void
+  (event: 'select-relation', id: string): void
+}>()
+
+const svgEl = ref<SVGSVGElement>()
+const view = reactive({ x: 0, y: 0, k: 1 })
+const positions = reactive<Record<string, { x: number; y: number }>>({})
+let drag: DragState | null = null
+
+const highlightEntitySet = computed(() => (props.highlightEntityIds ? new Set(props.highlightEntityIds) : null))
+const highlightRelationSet = computed(() => (props.highlightRelationIds ? new Set(props.highlightRelationIds) : null))
+
+function posOf(id: string) {
+  return positions[id] ?? { x: 0, y: 0 }
+}
+
+function resetPositions() {
+  Object.keys(positions).forEach((key) => delete positions[key])
+  props.entities.forEach((entity) => {
+    positions[entity.id] = { x: entity.x, y: entity.y }
+  })
+}
+
+function clampScale(value: number) {
+  return Math.min(4, Math.max(0.18, value))
+}
+
+function fitView(maxScale = 1.15) {
+  const svg = svgEl.value
+  if (!svg || props.entities.length === 0) return
+  const box = svg.getBoundingClientRect()
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+  props.entities.forEach((entity) => {
+    const position = posOf(entity.id)
+    minX = Math.min(minX, position.x)
+    minY = Math.min(minY, position.y)
+    maxX = Math.max(maxX, position.x)
+    maxY = Math.max(maxY, position.y)
+  })
+  const width = Math.max(140, maxX - minX)
+  const height = Math.max(100, maxY - minY)
+  const padding = 90
+  const scale = clampScale(Math.min((box.width - padding * 2) / width, (box.height - padding * 2) / height))
+  const centerX = (minX + maxX) / 2
+  const centerY = (minY + maxY) / 2
+  view.k = Math.min(scale, maxScale)
+  view.x = box.width / 2 - centerX * view.k
+  view.y = box.height / 2 - centerY * view.k
+}
+
+function zoomAt(clientX: number, clientY: number, factor: number) {
+  const svg = svgEl.value
+  if (!svg) return
+  const box = svg.getBoundingClientRect()
+  const mx = clientX - box.left
+  const my = clientY - box.top
+  const nextScale = clampScale(view.k * factor)
+  view.x = mx - (mx - view.x) * (nextScale / view.k)
+  view.y = my - (my - view.y) * (nextScale / view.k)
+  view.k = nextScale
+}
+
+function onWheel(event: WheelEvent) {
+  event.preventDefault()
+  zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0016))
+}
+
+function onPointerDown(event: PointerEvent) {
+  const target = event.target as Element
+  const nodeGroup = target.closest('[data-node-id]') as SVGElement | null
+  const relationHit = target.closest('[data-relation-id]') as SVGElement | null
+  if (nodeGroup?.dataset.nodeId) {
+    const id = nodeGroup.dataset.nodeId
+    const position = posOf(id)
+    drag = { kind: 'node', id, startClientX: event.clientX, startClientY: event.clientY, originX: position.x, originY: position.y, moved: false }
+  } else if (relationHit?.dataset.relationId) {
+    drag = { kind: 'relation', id: relationHit.dataset.relationId, startClientX: event.clientX, startClientY: event.clientY, originX: 0, originY: 0, moved: false }
+  } else {
+    drag = { kind: 'pan', startClientX: event.clientX, startClientY: event.clientY, originX: view.x, originY: view.y, moved: false }
+  }
+  try {
+    svgEl.value?.setPointerCapture(event.pointerId)
+  } catch {
+    // Synthetic or detached pointers don't support capture; pan/drag still works.
+  }
+}
+
+function onPointerMove(event: PointerEvent) {
+  if (!drag) return
+  const deltaX = event.clientX - drag.startClientX
+  const deltaY = event.clientY - drag.startClientY
+  if (Math.abs(deltaX) + Math.abs(deltaY) > 4) drag.moved = true
+  if (drag.kind === 'pan') {
+    view.x = drag.originX + deltaX
+    view.y = drag.originY + deltaY
+  } else if (drag.kind === 'node' && drag.id) {
+    positions[drag.id] = {
+      x: drag.originX + deltaX / view.k,
+      y: drag.originY + deltaY / view.k,
+    }
+  }
+}
+
+function onPointerUp() {
+  if (!drag) return
+  if (!drag.moved) {
+    if (drag.kind === 'node' && drag.id) emit('select-entity', drag.id)
+    else if (drag.kind === 'relation' && drag.id) emit('select-relation', drag.id)
+  }
+  drag = null
+}
+
+function zoomStep(factor: number) {
+  const box = svgEl.value?.getBoundingClientRect()
+  if (!box) return
+  zoomAt(box.left + box.width / 2, box.top + box.height / 2, factor)
+}
+
+const edgeGeometries = computed(() => props.relations.map((relation) => {
+  const from = posOf(relation.from)
+  const to = posOf(relation.to)
+  const deltaX = to.x - from.x
+  const deltaY = to.y - from.y
+  const length = Math.hypot(deltaX, deltaY) || 1
+  const unitX = deltaX / length
+  const unitY = deltaY / length
+  const gap = 27
+  return {
+    relation,
+    x1: from.x + unitX * gap,
+    y1: from.y + unitY * gap,
+    x2: to.x - unitX * gap,
+    y2: to.y - unitY * gap,
+    labelX: (from.x + to.x) / 2,
+    labelY: (from.y + to.y) / 2,
+  }
+}))
+
+function isEdgeDimmed(relationId: string, fromId: string, toId: string) {
+  if (!highlightRelationSet.value && !highlightEntitySet.value) return false
+  if (highlightRelationSet.value) return !highlightRelationSet.value.has(relationId)
+  if (highlightEntitySet.value) return !(highlightEntitySet.value.has(fromId) && highlightEntitySet.value.has(toId))
+  return false
+}
+
+function edgeClass(relation: CanvasRelation) {
+  if (relation.confidence >= 85) return 'gc-conf-high'
+  if (relation.confidence >= 75) return 'gc-conf-mid'
+  return 'gc-conf-low'
+}
+
+onMounted(() => {
+  svgEl.value?.addEventListener('wheel', onWheel, { passive: false })
+  resetPositions()
+  requestAnimationFrame(() => fitView())
+})
+
+onBeforeUnmount(() => {
+  svgEl.value?.removeEventListener('wheel', onWheel)
+})
+
+watch(() => props.entities.map((entity) => entity.id).join('|'), () => {
+  resetPositions()
+  requestAnimationFrame(() => fitView())
+})
+
+defineExpose({ fitView })
+</script>
+
+<template>
+  <div class="gc-wrap">
+    <svg
+      ref="svgEl"
+      class="gc-svg"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+    >
+      <defs>
+        <marker id="gc-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+          <path d="M 0 1 L 9 5 L 0 9 z" class="gc-arrow-fill" />
+        </marker>
+      </defs>
+      <g :transform="`translate(${view.x},${view.y}) scale(${view.k})`">
+        <g v-for="edge in edgeGeometries" :key="edge.relation.id" :data-relation-id="edge.relation.id"
+          class="gc-edge-group" :class="{ 'gc-selected': edge.relation.id === selectedRelationId, 'gc-dim': isEdgeDimmed(edge.relation.id, edge.relation.from, edge.relation.to) }">
+          <path :d="`M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`" class="gc-edge-hit" />
+          <path :d="`M ${edge.x1} ${edge.y1} L ${edge.x2} ${edge.y2}`" class="gc-edge" :class="edgeClass(edge.relation)"
+            :marker-end="edge.relation.direction === 'saliente' ? 'url(#gc-arrow)' : 'url(#gc-arrow)'"
+            :marker-start="edge.relation.direction === 'bidireccional' ? 'url(#gc-arrow)' : undefined" />
+          <text v-if="edge.relation.id === selectedRelationId" :x="edge.labelX" :y="edge.labelY" class="gc-edge-label" text-anchor="middle">{{ edge.relation.type }}</text>
+        </g>
+        <g v-for="node in entities" :key="node.id" :data-node-id="node.id" :data-type="node.type"
+          class="gc-node" :class="{ 'gc-selected': node.id === selectedEntityId, 'gc-dim': highlightEntitySet && !highlightEntitySet.has(node.id) }"
+          :transform="`translate(${posOf(node.id).x},${posOf(node.id).y})`">
+          <rect x="-20" y="-20" width="40" height="40" rx="10" class="gc-box" />
+          <g transform="translate(-11,-11)" class="gc-icon">
+            <component :is="entityIcons[node.type]" :size="22" :stroke-width="1.9" />
+          </g>
+          <text y="37" class="gc-label" text-anchor="middle">{{ node.label }}</text>
+        </g>
+      </g>
+    </svg>
+    <div class="gc-controls">
+      <button class="gc-control" aria-label="Acercar" @click="zoomStep(1.3)"><Plus :size="15" /></button>
+      <button class="gc-control" aria-label="Alejar" @click="zoomStep(0.75)"><Minus :size="15" /></button>
+      <button class="gc-control" aria-label="Centrar vista" @click="fitView()"><Maximize2 :size="14" /></button>
+    </div>
+  </div>
+</template>
