@@ -1,4 +1,11 @@
 allowBuilds:
+  builds: true
   esbuild: true
 minimumReleaseAgeExclude:
   - '@lucide/vue@1.82.0'
+permissions:
+  build:
+    build: true
+    skills: true
+  builds:
+    skills: true
